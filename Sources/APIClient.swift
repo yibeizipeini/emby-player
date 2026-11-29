@@ -172,6 +172,15 @@ final class EmbyClient: ObservableObject {
         return URL(string: "\(base)/Items/\(item.Id)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
     }
 
+    /// Direct-play URL: the server streams the original file untouched (Static=true)
+    /// and KSPlayer/FFmpeg demuxes it locally, so mkv and other containers AVPlayer
+    /// cannot handle play as-is. Resume is handled client-side via KSOptions.startPlayTime.
+    func directStreamURL(_ item: EmbyItem) -> URL {
+        var s = "\(base)/Videos/\(item.Id)/stream"
+        s += "?UserId=\(userId)&DeviceId=\(deviceId)&api_key=\(token)&Static=true"
+        return URL(string: s)!
+    }
+
     /// Universal HLS stream: the server remuxes/transcodes to HLS so AVPlayer can play
     /// any container (mkv included). StartTimeTicks resumes where the user left off.
     func streamURL(_ item: EmbyItem) -> URL {
