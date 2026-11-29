@@ -190,7 +190,7 @@ struct PlayerScreen: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                .glassEffect(.clear, in: Capsule())
             }
             if let icon = gestureLevelIcon {
                 VStack(spacing: 7) {
@@ -208,7 +208,7 @@ struct PlayerScreen: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                .glassEffect(.clear, in: Capsule())
             }
                 Spacer()
             }
@@ -314,7 +314,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(width: 34, height: 34)
-                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                                .glassEffect(.clear, in: Circle())
                                 // The one chrome button that had no explicit
                                 // hit shape: with glassEffect the tap could
                                 // miss it entirely (his 2026-11-29 report:
@@ -327,7 +327,7 @@ struct PlayerScreen: View {
                                 .frame(width: 22, height: 22)
                         }
                         .frame(width: 34, height: 34)
-                        .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                        .glassEffect(.clear, in: Circle())
                         Spacer()
                     }
                     statusText
@@ -347,7 +347,7 @@ struct PlayerScreen: View {
                         .font(.system(size: 25))
                         .foregroundColor(.white)
                         .frame(width: 60, height: 60)
-                        .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                        .glassEffect(.clear, in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -407,7 +407,7 @@ struct PlayerScreen: View {
                 }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
-                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                .glassEffect(.clear, in: Capsule())
             }
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
@@ -437,7 +437,7 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                                .glassEffect(.clear, in: Capsule())
                                 .offset(x: min(max(w * frac - 26, 0), max(w - 52, 0)), y: -27)
                         }
                     }
@@ -614,7 +614,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                                .background(Color.white.opacity(0.14), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -655,7 +655,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -683,7 +683,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                                .background(Color.white.opacity(0.14), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -753,14 +753,14 @@ struct PlayerScreen: View {
                         }
                     }
                     .padding(14)
-                    .glassEffect(.regular.tint(.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 16))
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 12)
                     }
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -967,7 +967,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                                .background(Color.white.opacity(0.14), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -989,7 +989,8 @@ struct PlayerScreen: View {
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 18)
                                         .padding(.vertical, 8)
-                                        .glassEffect(.regular.tint(.white.opacity(0.15)), in: Capsule())
+                                        .background(Color.white.opacity(0.15), in: Capsule())
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             } else {
@@ -1025,7 +1026,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.44, 320), 500))
                 .frame(maxHeight: .infinity)
-                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -1299,7 +1300,7 @@ struct PlayerScreen: View {
                 .font(.system(size: 19))
                 .foregroundColor(.white)
                 .frame(width: 46, height: 46)
-                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
+                .glassEffect(.clear, in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

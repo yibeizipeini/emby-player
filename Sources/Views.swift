@@ -243,12 +243,14 @@ struct TitleLogoView: View {
     let title: String
     var height: CGFloat = 70
     var centered: Bool = true
+    var onPageBackground: Bool = false
 
     var body: some View {
         if let logoURL {
             AsyncImage(url: logoURL) { phase in
                 if let img = phase.image {
                     img.resizable().scaledToFit()
+                        .shadow(color: onPageBackground ? .black.opacity(0.45) : .clear, radius: 8, x: 0, y: 2)
                 } else {
                     fallbackText
                 }
@@ -263,7 +265,7 @@ struct TitleLogoView: View {
     private var fallbackText: some View {
         Text(title)
             .font(.largeTitle).bold()
-            .foregroundColor(.white)
+            .foregroundColor(onPageBackground ? Color(UIColor.label) : .white)
             .multilineTextAlignment(centered ? .center : .leading)
             .lineLimit(2)
     }
@@ -328,14 +330,6 @@ struct HeroCell: View {
             .overlay {
             VStack(spacing: 10) {
                 Spacer()
-                Text("最新")
-                    .font(.caption).bold()
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.45))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
                 TitleLogoView(logoURL: logoURL, title: item.Name, height: 76, centered: true)
                 metaLine
                 if let ov = item.Overview, !ov.isEmpty {
@@ -740,8 +734,10 @@ struct DetailView: View {
             AppBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    posterHeader
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
                     VStack(alignment: .leading, spacing: 22) {
-                        posterHeader
                         playBlock
                         overviewBlock
                         if isSeries {
@@ -753,7 +749,7 @@ struct DetailView: View {
                         resourceBlock
                     }
                     .padding(.horizontal)
-                    .padding(.top, 16)
+                    .padding(.top, 18)
                     .padding(.bottom, 28)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -815,7 +811,7 @@ struct DetailView: View {
             }
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 28))
-            TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
+            TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true, onPageBackground: true)
             if !metaLine.isEmpty {
                 Text(metaLine)
                     .font(.subheadline)
@@ -2257,7 +2253,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.33")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.34")
                     }
                     .glassCard(cornerRadius: 14)
 
