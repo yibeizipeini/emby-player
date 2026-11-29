@@ -8,13 +8,6 @@ import KSPlayer
 /// Reference box for playback position, written by KSPlayer's onPlay callback
 /// (which fires on the main actor from the layer delegate) and read by the
 /// progress timer / stop reporting.
-/// Target for the tap recognizer installed directly on KSPlayer's
-/// player view; forwards into the SwiftUI view's state.
-final class PlayerTapHandler: NSObject {
-    var onTap: (() -> Void)?
-    @objc func handleTap() { onTap?() }
-}
-
 final class PlaybackProgressBox {
     var seconds: Double = 0
     var total: Double = 0
@@ -39,9 +32,9 @@ struct PlayerScreen: View {
     @State private var sliderValue: Double = 0
     @State private var isSeeking = false
     @State private var showControls = true
+    @State private var systemVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var isVolumeDragging = false
     @State private var showOverview = false
-    @State private var tapHandler = PlayerTapHandler()
-    @State private var playerTapInstalled = false
     @State private var controlsGeneration = 0
     @State private var rate: Float = 1.0
     @State private var audioTracks: [MediaPlayerTrack] = []
@@ -83,16 +76,22 @@ struct PlayerScreen: View {
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
-                    if state == .readyToPlay { reloadTracks(); setupPlayerTap() }
+                    if state == .readyToPlay { reloadTracks() }
                 }
                 .ignoresSafeArea()
-            // Taps are handled by a recognizer installed directly on
-            // KSPlayer's player view (see setupPlayerTap): every overlay
-            // approach loses hit-testing against that UIKit subtree.
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            // Tap anywhere on the video to show/hide the chrome. This
+            // lives at the SwiftUI level on purpose: KSPlayer swaps its
+            // rendering view as the stream settles (videoOutput is
+            // recreated), which kept orphaning the UIKit recognizer
+            // installed on the old view.
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { toggleControls() }
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
@@ -121,10 +120,15 @@ struct PlayerScreen: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
+            systemVolume = AVAudioSession.sharedInstance().outputVolume
+            AppOrientation.set(.landscape, rotateTo: .landscape)
         }
         .onReceive(progressTimer) { _ in reportProgress() }
         .onReceive(statusTimer) { _ in refreshStatus() }
-        .onDisappear { reportStopped() }
+        .onDisappear {
+            reportStopped()
+            AppOrientation.set(.portrait, rotateTo: .portrait)
+        }
         .sheet(isPresented: $showOverview) { overviewSheet }
     }
 
@@ -152,11 +156,12 @@ struct PlayerScreen: View {
                             dismiss()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.subheadline)
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(width: 34, height: 34)
+                                .glassEffect(.regular, in: Circle())
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.plain)
                         HStack {
                             AirPlayButton()
                                 .frame(width: 22, height: 22)
@@ -174,15 +179,15 @@ struct PlayerScreen: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 26) {
+            HStack(spacing: 22) {
                 skipButton(icon: "gobackward.15", seconds: -15)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 24))
+                        .font(.system(size: 20))
                         .foregroundColor(.white)
-                        .frame(width: 58, height: 58)
+                        .frame(width: 50, height: 50)
                 }
                 .buttonStyle(.glass)
                 skipButton(icon: "goforward.15", seconds: 15)
@@ -202,8 +207,36 @@ struct PlayerScreen: View {
             Image(systemName: "speaker.fill")
                 .font(.system(size: 10))
                 .foregroundColor(.white.opacity(0.75))
-            VolumeView()
-                .frame(width: 118, height: 26)
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.28))
+                        .frame(height: 4)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: w * CGFloat(systemVolume), height: 4)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 11, height: 11)
+                        .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                        .offset(x: w * CGFloat(systemVolume) - 5.5)
+                }
+                .frame(height: 20)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in
+                            isVolumeDragging = true
+                            pokeControls()
+                            let f = Float(min(max(v.location.x / max(w, 1), 0), 1))
+                            systemVolume = f
+                            SystemVolumeSetter.set(f)
+                        }
+                        .onEnded { _ in isVolumeDragging = false }
+                )
+            }
+            .frame(width: 92, height: 20)
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 11))
                 .foregroundColor(.white)
@@ -211,6 +244,17 @@ struct PlayerScreen: View {
         .padding(.horizontal, 12)
         .frame(height: 36)
         .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+        .background {
+            // Hidden system volume view: the bridge that lets the
+            // custom slider actually change the system volume.
+            SystemVolumeBridge()
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+        }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)) { v in
+            if !isVolumeDragging { systemVolume = v }
+        }
     }
 
     private var bottomArea: some View {
@@ -431,9 +475,9 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 19))
+                .font(.system(size: 16))
                 .foregroundColor(.white)
-                .frame(width: 44, height: 44)
+                .frame(width: 38, height: 38)
         }
         .buttonStyle(.glass)
     }
@@ -465,27 +509,6 @@ struct PlayerScreen: View {
     private func pokeControls() {
         withAnimation { showControls = true }
         controlsGeneration += 1
-    }
-
-    /// The only reliable way to own taps: KSPlayer's player view carries
-    /// its own full-screen tap/double-tap recognizers (on controllerView)
-    /// that swallow every tap, and overlays lose hit-testing against that
-    /// UIKit subtree. So disable theirs and install our recognizer on the
-    /// player view itself; recognizers receive touches from the whole
-    /// subtree, so a tap anywhere on the video lands here.
-    private func setupPlayerTap() {
-        // The bare KSVideoPlayer's on-screen view IS the player's own
-        // video view (Coordinator.makeView returns player.view directly);
-        // there is no VideoPlayerView wrapper in this path, which is why
-        // the earlier cast-based attempt never installed anything.
-        guard !playerTapInstalled,
-              let v = coordinator.playerLayer?.player.view else { return }
-        playerTapInstalled = true
-        tapHandler.onTap = { toggleControls() }
-        let tap = UITapGestureRecognizer(target: tapHandler,
-                                         action: #selector(PlayerTapHandler.handleTap))
-        tap.cancelsTouchesInView = false
-        v.addGestureRecognizer(tap)
     }
 
     private func reloadTracks() {
@@ -603,7 +626,6 @@ struct PlayerScreen: View {
     }
 
     private func reportProgress() {
-        setupPlayerTap()
         if audioTracks.isEmpty && subtitleTracks.isEmpty {
             reloadTracks()
         }
@@ -665,16 +687,38 @@ struct SubtitleOverlay: View {
     }
 }
 
-/// System volume slider for the player's top-right capsule.
-struct VolumeView: UIViewRepresentable {
+/// iOS only lets an app change the system volume through an
+/// MPVolumeView's internal slider, so a hidden one lives in the
+/// chrome and this helper pokes its slider for the custom UI.
+enum SystemVolumeSetter {
+    static weak var slider: UISlider?
+
+    static func set(_ value: Float) {
+        slider?.value = value
+        slider?.sendActions(for: .valueChanged)
+    }
+}
+
+struct SystemVolumeBridge: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
-        let v = MPVolumeView()
+        let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         v.showsRouteButton = false
-        v.tintColor = .white
+        v.clipsToBounds = true
+        findSlider(in: v)
         return v
     }
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        if SystemVolumeSetter.slider == nil { findSlider(in: uiView) }
+    }
+
+    private func findSlider(in view: MPVolumeView) {
+        DispatchQueue.main.async {
+            if let s = view.subviews.compactMap({ $0 as? UISlider }).first {
+                SystemVolumeSetter.slider = s
+            }
+        }
+    }
 }
 
 /// AirPlay route picker for the player's top-left capsule.
