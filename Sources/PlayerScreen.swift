@@ -21,11 +21,14 @@ struct PlayerScreen: View {
             Button {
                 stopAndDismiss()
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundColor(.white.opacity(0.85))
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .glassEffect(.regular, in: Circle())
                     .padding()
             }
+            .buttonStyle(.plain)
         }
         .onAppear { startPlayback() }
         .onReceive(progressTimer) { _ in reportProgress() }
