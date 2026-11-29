@@ -90,7 +90,7 @@ struct PlayerScreen: View {
             // KSPlayer's player view (see setupPlayerTap): every overlay
             // approach loses hit-testing against that UIKit subtree.
             SubtitleOverlay(model: coordinator.subtitleModel,
-                            bottomPadding: (showControls || !isPlaying) ? 124 : 28)
+                            bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             if isBuffering && !isEnded {
@@ -145,41 +145,44 @@ struct PlayerScreen: View {
             .allowsHitTesting(false)
 
             VStack {
-                HStack(alignment: .top, spacing: 10) {
-                    Button {
-                        reportStopped()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline)
-                            .foregroundColor(.white)
-                            .frame(width: 32, height: 32)
+                ZStack {
+                    HStack(alignment: .top, spacing: 10) {
+                        Button {
+                            reportStopped()
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.subheadline)
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(.glass)
+                        HStack {
+                            AirPlayButton()
+                                .frame(width: 22, height: 22)
+                        }
+                        .frame(width: 34, height: 34)
+                        .glassEffect(.regular, in: Circle())
+                        Spacer()
+                        volumeCapsule
                     }
-                    .buttonStyle(.glass)
-                    HStack {
-                        AirPlayButton()
-                            .frame(width: 26, height: 26)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .glassEffect(.regular, in: Capsule())
-                    Spacer()
-                    volumeCapsule
+                    statusText
+                        .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 }
                 Spacer()
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 34) {
+            HStack(spacing: 26) {
                 skipButton(icon: "gobackward.15", seconds: -15)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 30))
+                        .font(.system(size: 24))
                         .foregroundColor(.white)
-                        .frame(width: 72, height: 72)
+                        .frame(width: 58, height: 58)
                 }
                 .buttonStyle(.glass)
                 skipButton(icon: "goforward.15", seconds: 15)
@@ -195,15 +198,18 @@ struct PlayerScreen: View {
     }
 
     private var volumeCapsule: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "speaker.wave.2.fill")
+        HStack(spacing: 7) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.75))
+            VolumeView()
+                .frame(width: 118, height: 26)
+            Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 11))
                 .foregroundColor(.white)
-            VolumeView()
-                .frame(width: 84, height: 24)
         }
-        .padding(.horizontal, 11)
-        .frame(height: 34)
+        .padding(.horizontal, 12)
+        .frame(height: 36)
         .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
     }
 
@@ -240,28 +246,58 @@ struct PlayerScreen: View {
             }
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
-                    .font(.caption).bold()
+                    .font(.caption).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .frame(width: 42)
-                Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
-                    if editing {
-                        isSeeking = true
-                        pokeControls()
-                    } else {
-                        seek(to: sliderValue)
-                        isSeeking = false
-                        pokeControls()
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let frac = CGFloat(min(max(sliderValue / max(totalTime, 1), 0), 1))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(height: isSeeking ? 6 : 4)
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: w * frac, height: isSeeking ? 6 : 4)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: isSeeking ? 15 : 11, height: isSeeking ? 15 : 11)
+                            .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                            .offset(x: w * frac - (isSeeking ? 7.5 : 5.5))
+                        if isSeeking {
+                            Text(formatTime(sliderValue))
+                                .font(.caption).bold().monospacedDigit()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                                .offset(x: min(max(w * frac - 26, 0), max(w - 52, 0)), y: -27)
+                        }
                     }
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { v in
+                                if !isSeeking { isSeeking = true }
+                                pokeControls()
+                                let f = min(max(v.location.x / max(w, 1), 0), 1)
+                                sliderValue = Double(f) * max(totalTime, 1)
+                            }
+                            .onEnded { _ in
+                                seek(to: sliderValue)
+                                isSeeking = false
+                                pokeControls()
+                            }
+                    )
                 }
-                .tint(.white)
+                .frame(height: 24)
                 Text("-" + formatTime(max(totalTime - sliderValue, 0)))
-                    .font(.caption).bold()
+                    .font(.caption).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .frame(width: 42)
-            }
-            HStack {
-                Spacer()
-                statusText
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
     }
@@ -395,9 +431,9 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 22))
+                .font(.system(size: 19))
                 .foregroundColor(.white)
-                .frame(width: 54, height: 54)
+                .frame(width: 44, height: 44)
         }
         .buttonStyle(.glass)
     }
