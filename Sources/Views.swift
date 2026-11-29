@@ -167,22 +167,15 @@ struct HomeView: View {
                         }
                         .padding(.horizontal)
                     }
-                    .padding(.vertical)
+                    .padding(.bottom, 10)
                 }
+                .ignoresSafeArea(edges: .top)
+                homeHeader
             }
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
-            .navigationTitle("首页")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        SearchView()
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .task { await load() }
             .refreshable { await load() }
             .onReceive(heroTimer) { _ in
@@ -205,7 +198,32 @@ struct HomeView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .always))
-        .frame(height: 540)
+        .frame(height: 560)
+    }
+
+    private var homeHeader: some View {
+        VStack {
+            HStack {
+                Text("首页")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 6, y: 1)
+                Spacer()
+                NavigationLink {
+                    SearchView()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .glassEffect(.regular, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 52)
+            Spacer()
+        }
     }
 
     @ViewBuilder
@@ -249,23 +267,87 @@ struct HomeView: View {
     }
 }
 
-struct HeroCell: View {
+/// Title treatment: the title's logo artwork when one can be found
+/// (the server's Logo image, else TMDB), plain text otherwise.
+struct TitleLogoView: View {
+    let logoURL: URL?
+    let title: String
+    var height: CGFloat = 70
+    var centered: Bool = true
+
+    var body: some View {
+        if let logoURL {
+            AsyncImage(url: logoURL) { phase in
+                if let img = phase.image {
+                    img.resizable().scaledToFit()
+                } else {
+                    fallbackText
+                }
+            }
+            .frame(height: height)
+        } else {
+            fallbackText
+        }
+    }
+
+    private var fallbackText: some View {
+        Text(title)
+            .font(.largeTitle).bold()
+            .foregroundColor(.white)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .lineLimit(2)
+    }
+}
+
+/// Backdrop artwork: the server's own image first, with TMDB's high-res
+/// textless backdrop laid over it once it arrives (needs the TMDB key
+/// from Settings; without a key or a match the server art stays).
+struct BackdropImageView: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
+    var maxWidth: Int = 1920
+    var placeholder: Color = .black
+    @State private var tmdbURL: URL?
 
     var body: some View {
         ZStack {
-            if let url = client.backdropURL(item) {
+            if let url = client.backdropURL(item, maxWidth: maxWidth) {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()
                     } else {
-                        Color.black
+                        placeholder
                     }
                 }
             } else {
-                Color.black
+                placeholder
             }
+            if let tmdbURL {
+                AsyncImage(url: tmdbURL) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.clear
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .task(id: item.Id) {
+            tmdbURL = await TMDBClient.shared.fetchBackdropURL(for: item)
+        }
+    }
+}
+
+struct HeroCell: View {
+    @EnvironmentObject var client: EmbyClient
+    let item: EmbyItem
+    @State private var logoURL: URL?
+
+    var body: some View {
+        ZStack {
+            BackdropImageView(item: item)
             LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.55), Color(UIColor.systemBackground)],
                            startPoint: .top, endPoint: .bottom)
             VStack(spacing: 10) {
@@ -278,11 +360,7 @@ struct HeroCell: View {
                     .background(Color.black.opacity(0.45))
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
-                Text(item.Name)
-                    .font(.largeTitle).bold()
-                    .foregroundColor(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                TitleLogoView(logoURL: logoURL, title: item.Name, height: 76, centered: true)
                 metaLine
                 if let ov = item.Overview, !ov.isEmpty {
                     Text(ov)
@@ -311,9 +389,12 @@ struct HeroCell: View {
             }
             .padding(.horizontal, 16)
         }
-        .frame(height: 540)
+        .frame(height: 560)
         .frame(maxWidth: .infinity)
         .clipped()
+        .task(id: item.Id) {
+            logoURL = client.logoURL(item) ?? await TMDBClient.shared.fetchLogoURL(for: item)
+        }
     }
 
     private var metaLine: some View {
@@ -662,6 +743,7 @@ struct DetailView: View {
     @State private var selectedSeason: Int?
     @State private var overviewExpanded = false
     @State private var playItem: EmbyItem?
+    @State private var logoURL: URL?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
@@ -719,10 +801,7 @@ struct DetailView: View {
                             .font(.caption).bold()
                             .foregroundColor(.white.opacity(0.75))
                     }
-                    Text(current.Name)
-                        .font(.largeTitle).bold()
-                        .foregroundColor(.white)
-                        .lineLimit(2)
+                    TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
                     if !metaParts.isEmpty {
                         Text(metaParts.joined(separator: " · "))
                             .font(.subheadline)
@@ -736,21 +815,7 @@ struct DetailView: View {
     }
 
     private var backdropImage: some View {
-        Group {
-            if let url = client.backdropURL(current, maxWidth: 1920) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Color(UIColor.label).opacity(0.08)
-                    }
-                }
-            } else {
-                Color(UIColor.label).opacity(0.08)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
+        BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
     }
 
     // MARK: meta line (year / duration / rating / quality)
@@ -1002,6 +1067,7 @@ struct DetailView: View {
         episodes = []
         selectedSeason = nil
         overviewExpanded = false
+        logoURL = nil
         // Continue Watching hands us an EPISODE, not the series: resolve to
         // the series so the tap opens the series page (with its episode
         // list and resume target), not a bare episode page.
@@ -1018,6 +1084,7 @@ struct DetailView: View {
         // Cast never comes from the Emby server (it returns no People data
         // at all); the app looks the credits up on TMDB itself.
         people = await TMDBClient.shared.fetchPeople(for: base)
+        logoURL = client.logoURL(base) ?? await TMDBClient.shared.fetchLogoURL(for: base)
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
@@ -1331,7 +1398,7 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.7")
+                    settingRow(title: "版本", value: "2.8")
                     tmdbRow
                     Button {
                         confirmLogout = true

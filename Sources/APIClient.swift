@@ -240,6 +240,12 @@ final class EmbyClient: ObservableObject {
         return URL(string: "\(base)/Items/\(item.Id)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
     }
 
+    /// Title-treatment logo (transparent artwork) when the server has one.
+    func logoURL(_ item: EmbyItem) -> URL? {
+        guard item.ImageTags?["Logo"] != nil else { return nil }
+        return URL(string: "\(base)/Items/\(item.Id)/Images/Logo?api_key=\(token)")
+    }
+
     /// Wide banner image: the item's Backdrop when it has one, else its Primary.
     func backdropURL(_ item: EmbyItem, maxWidth: Int = 1920) -> URL? {
         if let tags = item.BackdropImageTags, !tags.isEmpty {
@@ -324,6 +330,63 @@ actor TMDBClient {
         }
         cache[item.Id] = found
         return found
+    }
+
+    private var logoCache: [String: URL] = [:]
+
+    /// Title logo from TMDB: Chinese artwork first, then English, then
+    /// textless/any; the widest entry in the chosen language wins.
+    func fetchLogoURL(for item: EmbyItem) async -> URL? {
+        if let hit = logoCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let logos = obj["logos"] as? [[String: Any]], !logos.isEmpty else { return nil }
+        func width(_ d: [String: Any]) -> Int { (d["width"] as? NSNumber)?.intValue ?? 0 }
+        func widest(_ lang: String?) -> [String: Any]? {
+            logos.filter { ($0["iso_639_1"] as? String) == lang }.max { width($0) < width($1) }
+        }
+        let chosen = widest("zh") ?? widest("en") ?? widest(nil) ?? logos.max { width($0) < width($1) }
+        guard let path = chosen?["file_path"] as? String,
+              let u = URL(string: "https://image.tmdb.org/t/p/w500" + path) else { return nil }
+        logoCache[item.Id] = u
+        return u
+    }
+
+    private var backdropCache: [String: URL] = [:]
+
+    /// High-resolution textless backdrop from TMDB (entries whose
+    /// iso_639_1 is null carry no baked-in title art), matched by
+    /// title + year like the credits lookup. Nil when there is no key,
+    /// no match, or no textless backdrop — callers then keep the
+    /// server's own artwork.
+    func fetchBackdropURL(for item: EmbyItem) async -> URL? {
+        if let hit = backdropCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let backs = obj["backdrops"] as? [[String: Any]] else { return nil }
+        let textless = backs.filter { ($0["iso_639_1"] as? String) == nil }
+        let best = textless.max { a, b in
+            let aw = (a["width"] as? NSNumber)?.intValue ?? 0
+            let bw = (b["width"] as? NSNumber)?.intValue ?? 0
+            if aw != bw { return aw < bw }
+            return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+        }
+        guard let path = best?["file_path"] as? String,
+              let u = URL(string: "https://image.tmdb.org/t/p/original" + path) else { return nil }
+        backdropCache[item.Id] = u
+        return u
     }
 
     private func searchId(mediaType: String, name: String, year: Int?) async -> Int? {
