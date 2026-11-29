@@ -780,7 +780,7 @@ struct DetailView: View {
             TrailerWebPlayer(url: target.url)
         }
         .fullScreenCover(item: $stillViewer) { target in
-            StillViewer(url: target.url)
+            StillViewer(urls: target.urls, startIndex: target.index)
         }
         .task { await load() }
     }
@@ -970,9 +970,9 @@ struct DetailView: View {
                     .font(.headline)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(Array(stills.enumerated()), id: \.offset) { _, u in
+                        ForEach(Array(stills.enumerated()), id: \.offset) { idx, u in
                             Button {
-                                stillViewer = StillViewerTarget(url: u)
+                                stillViewer = StillViewerTarget(urls: stills, index: idx)
                             } label: {
                                 AsyncImage(url: u) { phase in
                                     switch phase {
@@ -1663,25 +1663,39 @@ struct TrailerWebTarget: Identifiable {
 
 struct StillViewerTarget: Identifiable {
     let id = UUID()
-    let url: URL
+    let urls: [URL]
+    let index: Int
 }
 
-/// Full-screen viewer for a still from the detail page's stills strip.
+/// Full-screen viewer for stills: swipe left/right through the whole
+/// strip, starting from the tapped still.
 struct StillViewer: View {
-    let url: URL
+    let urls: [URL]
+    @State private var page: Int
     @Environment(\.dismiss) private var dismiss
+
+    init(urls: [URL], startIndex: Int) {
+        self.urls = urls
+        _page = State(initialValue: startIndex)
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let img):
-                    img.resizable().scaledToFit()
-                default:
-                    ProgressView().tint(.white)
+            TabView(selection: $page) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { idx, u in
+                    AsyncImage(url: u) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().scaledToFit()
+                        default:
+                            ProgressView().tint(.white)
+                        }
+                    }
+                    .tag(idx)
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             VStack {
                 HStack {
                     Spacer()
@@ -1698,6 +1712,16 @@ struct StillViewer: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
+                if urls.count > 1 {
+                    Text("\(page + 1) / \(urls.count)")
+                        .font(.caption).bold()
+                        .foregroundColor(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.45))
+                        .clipShape(Capsule())
+                }
             }
             .padding(16)
         }
@@ -1744,7 +1768,11 @@ struct WebViewBox: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.scrollView.isScrollEnabled = false
         web.backgroundColor = .black
-        web.load(URLRequest(url: url))
+        // Loading the embed URL directly sends no Referer and YouTube
+        // answers with error 153 ("video configuration error"). Wrap it
+        // in an iframe page whose base URL is youtube.com instead.
+        let html = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>html,body{margin:0;padding:0;background:#000;height:100%}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src=\"\(url.absoluteString)\" allow=\"autoplay; encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe></body></html>"
+        web.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
         return web
     }
 
@@ -2245,7 +2273,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.24")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.25")
                     }
                     .glassCard(cornerRadius: 14)
 

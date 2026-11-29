@@ -65,7 +65,12 @@ struct PlayerScreen: View {
     @State private var showSubtitles = false
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
     @AppStorage("sub_bold") private var subBold: Bool = true
-    @AppStorage("sub_color") private var subColor: String = "white"
+    @AppStorage("sub_color") private var subColor: String = "#FFFFFF"
+    @AppStorage("sub_outline") private var subOutline: Bool = true
+    @AppStorage("sub_outline_color") private var subOutlineColor: String = "#000000"
+    @AppStorage("sub_shadow") private var subShadow: Bool = true
+    @AppStorage("sub_shadow_color") private var subShadowColor: String = "#000000"
+    @State private var resolutionLabel: String = ""
     @State private var mediaBadges: [String] = []
     @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
@@ -640,9 +645,30 @@ struct PlayerScreen: View {
                                 .font(.subheadline)
                                 .foregroundColor(.white.opacity(0.7))
                             Spacer()
-                            subColorDot("white", .white)
-                            subColorDot("yellow", .yellow)
-                            subColorDot("cyan", .cyan)
+                            ColorPicker("", selection: colorBinding($subColor), supportsOpacity: false)
+                                .labelsHidden()
+                        }
+                        HStack(spacing: 8) {
+                            Text("描边")
+                                .font(.subheadline)
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer()
+                            if subOutline {
+                                ColorPicker("", selection: colorBinding($subOutlineColor), supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                            subToggleChip(isOn: subOutline) { subOutline.toggle() }
+                        }
+                        HStack(spacing: 8) {
+                            Text("阴影")
+                                .font(.subheadline)
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer()
+                            if subShadow {
+                                ColorPicker("", selection: colorBinding($subShadowColor), supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                            subToggleChip(isOn: subShadow) { subShadow.toggle() }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -670,14 +696,22 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
     }
 
-    private func subColorDot(_ name: String, _ color: Color) -> some View {
-        Button {
-            subColor = name
-        } label: {
-            Circle()
-                .fill(color)
-                .frame(width: 22, height: 22)
-                .overlay(Circle().stroke(Color.white, lineWidth: subColor == name ? 2.5 : 0))
+    private func colorBinding(_ hex: Binding<String>) -> Binding<Color> {
+        Binding(
+            get: { Color(hexString: hex.wrappedValue) },
+            set: { hex.wrappedValue = $0.hexString() }
+        )
+    }
+
+    private func subToggleChip(isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(isOn ? "开" : "关")
+                .font(.caption).bold()
+                .foregroundColor(isOn ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(isOn ? Color.white : Color.white.opacity(0.14))
+                .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -936,6 +970,7 @@ struct PlayerScreen: View {
         totalTime = 0
         sliderValue = 0
         currentItem = ep
+        resolutionLabel = ""
         setupReporting()
         refreshBadges(for: ep)
         pokeControls()
@@ -1112,6 +1147,19 @@ struct PlayerScreen: View {
             PLog.add("轨道刷新跳过：player 为空")
             return
         }
+        let ns = player.naturalSize
+        if ns.width > 0, ns.height > 0 {
+            let w = Int(ns.width), h = Int(ns.height)
+            if h >= 2000 || w >= 3800 {
+                resolutionLabel = "4K"
+            } else if h >= 1000 || w >= 1900 {
+                resolutionLabel = "1080P"
+            } else if h >= 700 || w >= 1200 {
+                resolutionLabel = "720P"
+            } else {
+                resolutionLabel = "\(h)P"
+            }
+        }
         audioTracks = player.tracks(mediaType: .audio)
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
@@ -1150,6 +1198,14 @@ struct PlayerScreen: View {
 
     private var statusText: some View {
         HStack(spacing: 10) {
+            if !resolutionLabel.isEmpty {
+                Text(resolutionLabel)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(.white.opacity(0.18))
+                    .clipShape(Capsule())
+            }
             HStack(spacing: 3) {
                 Image(systemName: "arrow.down")
                     .font(.caption2).bold()
@@ -1257,20 +1313,66 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 /// The bare KSVideoPlayer has no subtitle rendering of its own (the full
 /// KSVideoPlayerView overlays a subtitle view); without this, selecting
 /// a subtitle track could never show anything.
+extension Color {
+    /// Parses "#RRGGBB"; the legacy names from the first subtitle
+    /// settings version ("white"/"yellow"/"cyan") still resolve.
+    init(hexString: String) {
+        var s = hexString.trimmingCharacters(in: .whitespaces).lowercased()
+        switch s {
+        case "white": s = "#ffffff"
+        case "yellow": s = "#ffff00"
+        case "cyan": s = "#00ffff"
+        default: break
+        }
+        if s.hasPrefix("#") { s.removeFirst() }
+        var v: UInt64 = 0
+        Scanner(string: s).scanHexInt64(&v)
+        self.init(
+            red: Double((v >> 16) & 0xFF) / 255,
+            green: Double((v >> 8) & 0xFF) / 255,
+            blue: Double(v & 0xFF) / 255
+        )
+    }
+
+    func hexString() -> String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+    }
+}
+
+/// Subtitle outline + shadow: the outline is four zero-blur shadows in
+/// the cardinal directions, the shadow one soft drop shadow. Disabled
+/// pieces render with a clear color so the chain stays static.
+struct SubtitleTextStyle: ViewModifier {
+    let outlineOn: Bool
+    let outlineColor: Color
+    let shadowOn: Bool
+    let shadowColor: Color
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: shadowOn ? shadowColor : .clear, radius: shadowOn ? 3 : 0, x: 0, y: shadowOn ? 2 : 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: outlineOn ? 1.3 : 0, y: 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: outlineOn ? -1.3 : 0, y: 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? 1.3 : 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? -1.3 : 0)
+    }
+}
+
 struct SubtitleOverlay: View {
     @ObservedObject var model: SubtitleModel
     var bottomPadding: CGFloat = 92
     @AppStorage("sub_font_size") private var fontSize: Double = 16
     @AppStorage("sub_bold") private var fontBold: Bool = true
-    @AppStorage("sub_color") private var colorName: String = "white"
+    @AppStorage("sub_color") private var colorName: String = "#FFFFFF"
+    @AppStorage("sub_outline") private var outlineOn: Bool = true
+    @AppStorage("sub_outline_color") private var outlineColorHex: String = "#000000"
+    @AppStorage("sub_shadow") private var shadowOn: Bool = true
+    @AppStorage("sub_shadow_color") private var shadowColorHex: String = "#000000"
 
-    private var textColor: Color {
-        switch colorName {
-        case "yellow": return .yellow
-        case "cyan": return .cyan
-        default: return .white
-        }
-    }
+    private var textColor: Color { Color(hexString: colorName) }
 
     var body: some View {
         VStack {
@@ -1286,6 +1388,11 @@ struct SubtitleOverlay: View {
                         Text(text)
                             .font(.system(size: fontSize, weight: fontBold ? .bold : .regular))
                             .foregroundColor(textColor)
+                            .modifier(SubtitleTextStyle(
+                                outlineOn: outlineOn,
+                                outlineColor: Color(hexString: outlineColorHex),
+                                shadowOn: shadowOn,
+                                shadowColor: Color(hexString: shadowColorHex)))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
