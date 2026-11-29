@@ -110,14 +110,13 @@ struct EmbyMediaStream: Decodable, Hashable {
     let IsDefault: Bool?
     let IsForced: Bool?
     let IsExternal: Bool?
-    let Index: Int?
     let type: String?
 
     enum CodingKeys: String, CodingKey {
         case Codec, Width, Height, Channels, Language, DisplayTitle
         case BitRate, AverageFrameRate, RealFrameRate, Profile, Level
         case AspectRatio, VideoRange, ColorSpace, ColorTransfer, ColorPrimaries
-        case BitDepth, SampleRate, IsDefault, IsForced, IsExternal, Index
+        case BitDepth, SampleRate, IsDefault, IsForced, IsExternal
         case type = "Type"
     }
 }
@@ -219,19 +218,6 @@ final class EmbyClient: ObservableObject {
         d.removeObject(forKey: "emby_token")
         d.removeObject(forKey: "emby_userid")
         d.removeObject(forKey: "emby_base")
-    }
-
-    /// The server converts any text subtitle stream to WebVTT on the fly;
-    /// the player renders these itself (KSPlayer's embedded-subtitle cues
-    /// never reached our overlay on his files: selection registered in
-    /// SubtitleModel but parts stayed 0 across every exported log).
-    func subtitleVTT(itemId: String, mediaSourceId: String, streamIndex: Int) async -> String? {
-        let path = "/Videos/\(itemId)/\(mediaSourceId)/Subtitles/\(streamIndex)/Stream.vtt?api_key=\(token)"
-        guard let url = URL(string: base + path) else { return nil }
-        guard let (data, resp) = try? await URLSession.shared.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let text = String(data: data, encoding: .utf8) else { return nil }
-        return text
     }
 
     // MARK: - Library counts

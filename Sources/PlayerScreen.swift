@@ -70,15 +70,11 @@ struct PlayerScreen: View {
     @State private var subtitleTracks: [MediaPlayerTrack] = []
     @State private var subtitleInfos: [any SubtitleInfo] = []
 
-    // Server-delivered subtitles (WebVTT from Emby, parsed and rendered by
-    // us): the deterministic path for text tracks. Image tracks (PGS & co)
-    // still go through KSPlayer's model, matched by file stream index.
-    @State private var subStreams: [EmbyMediaStream] = []
-    @State private var mediaSourceId = ""
-    @State private var selectedSubIndex: Int?
-    @State private var cues: [SubCue] = []
-    @State private var activeCue = ""
-    @State private var subLoading = false
+    // The subtitle menu's checkmark reads this mirror, set synchronously in
+    // the tap action: PlayerScreen does not observe SubtitleModel, so reading
+    // the model at menu-build time showed the stale selection (his actual
+    // bug — the subtitles themselves always rendered fine).
+    @State private var selectedSubID: String?
 
     // Status pill state (network speed / clock / battery).
     @State private var now = Date()
@@ -129,56 +125,9 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
-            if !activeCue.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(activeCue)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.black.opacity(0.5))
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .padding(.horizontal, 30)
-                }
-                .padding(.bottom, (showControls || !isPlaying) ? 106 : 28)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-            if !showControls {
-                // Tap-to-show lives on this plain SwiftUI layer above the
-                // player: it is never swapped out from under the gesture
-                // system, unlike the player's own render view, which
-                // KSPlayer replaces whenever its output rebuilds (why
-                // gestures attached to the player kept dying).
-                Color.clear
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .onTapGesture { PLog.add("点击到达透明唤出层"); pokeControls() }
-            }
-            if isBuffering && !isEnded {
-                ProgressView()
-                    .tint(.white)
-                    .scaleEffect(1.4)
-            }
-            if playerState == .error {
-                Text("播放出错，请返回重试")
-                    .font(.headline)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
-                    .glassEffect(.regular, in: Capsule())
-            }
-            if showControls || !isPlaying {
-                chrome
-                    .transition(.opacity)
-            }
-            if showEpisodes {
-                episodePanel
+            episodePanel
                     .transition(.move(edge: .trailing))
                     .zIndex(10)
-            }
         }
         .task(id: controlsGeneration) {
             // A newer poke cancels this task. A cancelled sleep must NOT
@@ -202,7 +151,6 @@ struct PlayerScreen: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
-            Task { await loadSubStreams() }
             systemVolume = AVAudioSession.sharedInstance().outputVolume
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
@@ -529,30 +477,36 @@ struct PlayerScreen: View {
     private var subtitleMenu: some View {
         Menu {
             Button {
-                clearSubtitle()
+                coordinator.subtitleModel.selectedSubtitleInfo = nil
+                selectedSubID = nil
+                PLog.add("关闭字幕")
+                pokeControls()
             } label: {
-                if selectedSubIndex == nil {
+                if selectedSubID == nil {
                     Label("关闭", systemImage: "checkmark")
                 } else {
                     Text("关闭")
                 }
             }
-            if subLoading {
-                Button("字幕加载中…") {}
-                    .disabled(true)
-            }
-            if subStreams.isEmpty && !subLoading {
+            if subtitleInfos.isEmpty {
                 Button("无可选字幕") {}
                     .disabled(true)
             }
-            ForEach(Array(subStreams.enumerated()), id: \.offset) { _, stream in
+            ForEach(subtitleInfos, id: \.subtitleID) { info in
                 Button {
-                    selectSubtitle(stream: stream)
+                    coordinator.subtitleModel.selectedSubtitleInfo = info
+                    selectedSubID = info.subtitleID
+                    PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
+                    if let track = info as? MediaPlayerTrack {
+                        coordinator.playerLayer?.player.select(track: track)
+                    }
+                    reloadTracksSoon()
+                    pokeControls()
                 } label: {
-                    if selectedSubIndex == stream.Index {
-                        Label(streamLabel(stream), systemImage: "checkmark")
+                    if selectedSubID == info.subtitleID {
+                        Label(info.name, systemImage: "checkmark")
                     } else {
-                        Text(streamLabel(stream))
+                        Text(info.name)
                     }
                 }
             }
@@ -563,95 +517,6 @@ struct PlayerScreen: View {
                 .frame(width: 34, height: 34)
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
         }
-    }
-
-    // MARK: - Server-delivered subtitles
-
-    private func streamLabel(_ s: EmbyMediaStream) -> String {
-        if let d = s.DisplayTitle, !d.isEmpty { return d }
-        var parts = [langName(s.Language)]
-        if s.IsForced == true { parts.append("强制") }
-        if s.IsExternal == true { parts.append("外挂") }
-        if s.IsDefault == true { parts.append("默认") }
-        return parts.joined(separator: " · ")
-    }
-
-    private func langName(_ code: String?) -> String {
-        switch (code ?? "").lowercased() {
-        case "chi", "zho", "chs", "cht", "zh": return "中文"
-        case "eng", "en": return "英文"
-        case "jpn", "ja": return "日文"
-        case "kor", "ko": return "韩文"
-        case "": return "字幕"
-        default: return code ?? "字幕"
-        }
-    }
-
-    private func loadSubStreams() async {
-        selectedSubIndex = nil
-        cues = []
-        activeCue = ""
-        coordinator.subtitleModel.selectedSubtitleInfo = nil
-        guard let detail = try? await client.fetchItemDetail(id: currentItem.Id),
-              let src = detail.MediaSources?.first else {
-            subStreams = []
-            return
-        }
-        mediaSourceId = src.Id ?? currentItem.Id
-        subStreams = (src.MediaStreams ?? []).filter { $0.type == "Subtitle" }
-        PLog.add("服务器字幕流 共\(subStreams.count)条 [\(subStreams.map { "\($0.Index ?? -1):\($0.Codec ?? "?")" }.joined(separator: ","))]")
-        // Auto-pick: the default-flagged stream, else a Chinese one.
-        let auto = subStreams.first { $0.IsDefault == true }
-            ?? subStreams.first { ["chi", "zho", "chs", "cht", "zh"].contains(($0.Language ?? "").lowercased()) }
-        if let auto {
-            selectSubtitle(stream: auto)
-        }
-    }
-
-    private func selectSubtitle(stream: EmbyMediaStream) {
-        guard let idx = stream.Index else { return }
-        selectedSubIndex = idx
-        activeCue = ""
-        let codec = (stream.Codec ?? "").lowercased()
-        let isImage = codec.contains("pgs") || codec.contains("dvd_subtitle") || codec.contains("dvb_subtitle")
-        if isImage {
-            cues = []
-            if let info = coordinator.subtitleModel.subtitleInfos.first(where: { $0.subtitleID == String(idx) }) {
-                coordinator.subtitleModel.selectedSubtitleInfo = info
-                if let track = info as? MediaPlayerTrack {
-                    coordinator.playerLayer?.player.select(track: track)
-                }
-            }
-            PLog.add("选择字幕（图片轨走内核） \(streamLabel(stream))")
-            pokeControls()
-            return
-        }
-        coordinator.subtitleModel.selectedSubtitleInfo = nil
-        subLoading = true
-        PLog.add("选择字幕（文字轨服务器直供） \(streamLabel(stream))")
-        let itemId = currentItem.Id
-        let msid = mediaSourceId
-        Task {
-            let text = await client.subtitleVTT(itemId: itemId, mediaSourceId: msid, streamIndex: idx)
-            subLoading = false
-            if let text {
-                cues = parseVTT(text)
-                PLog.add("字幕直供加载完成 句数=\(cues.count)")
-            } else {
-                cues = []
-                PLog.add("字幕直供加载失败")
-            }
-        }
-        pokeControls()
-    }
-
-    private func clearSubtitle() {
-        selectedSubIndex = nil
-        cues = []
-        activeCue = ""
-        coordinator.subtitleModel.selectedSubtitleInfo = nil
-        PLog.add("关闭字幕")
-        pokeControls()
     }
 
     // MARK: - Episode picker
@@ -864,7 +729,6 @@ struct PlayerScreen: View {
         sliderValue = 0
         currentItem = ep
         setupReporting()
-        Task { await loadSubStreams() }
         pokeControls()
     }
 
@@ -960,6 +824,7 @@ struct PlayerScreen: View {
         audioTracks = player.tracks(mediaType: .audio)
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
+        selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
         PLog.add("轨道刷新 音轨=\(audioTracks.count) 字幕轨=\(subtitleTracks.count) 字幕信息=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
     }
 
@@ -1066,13 +931,6 @@ struct PlayerScreen: View {
             if !isSeeking {
                 sliderValue = current
             }
-            if !cues.isEmpty {
-                let hit = cues.first { current >= $0.start && current <= $0.end }
-                let txt = hit?.text ?? ""
-                if txt != activeCue { activeCue = txt }
-            } else if !activeCue.isEmpty {
-                activeCue = ""
-            }
         }
         client.reportPlaying(itemId: currentItem.Id)
     }
@@ -1082,7 +940,7 @@ struct PlayerScreen: View {
             reloadTracks()
         }
         let sel = coordinator.subtitleModel.selectedSubtitleInfo
-        PLog.add("字幕状态 直供选中=\(selectedSubIndex.map(String.init) ?? "无") 直供句数=\(cues.count) 当前句=\(activeCue.isEmpty ? "无" : "有") 内核选中=\(sel?.name ?? "无") 内核句数=\(coordinator.subtitleModel.parts.count)")
+        PLog.add("字幕状态 选中=\(sel?.name ?? "无") 当前句数=\(coordinator.subtitleModel.parts.count)")
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
@@ -1096,55 +954,6 @@ struct PlayerScreen: View {
         let ticks = Int64(max(0, box.seconds) * 10_000_000)
         client.reportStopped(itemId: currentItem.Id, positionTicks: ticks)
     }
-}
-
-/// One parsed WebVTT cue for the server-delivered subtitle path.
-struct SubCue {
-    let start: Double
-    let end: Double
-    let text: String
-}
-
-func parseVTT(_ raw: String) -> [SubCue] {
-    var out: [SubCue] = []
-    let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
-    for block in normalized.components(separatedBy: "\n\n") {
-        let lines = block.components(separatedBy: "\n")
-        guard let arrow = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
-        let times = lines[arrow].components(separatedBy: "-->")
-        guard times.count == 2, let s = vttTime(times[0]), let e = vttTime(times[1]) else { continue }
-        let text = lines[(arrow + 1)...]
-            .map { cleanVTTText($0) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-        if !text.isEmpty {
-            out.append(SubCue(start: s, end: e, text: text))
-        }
-    }
-    return out.sorted { $0.start < $1.start }
-}
-
-private func vttTime(_ raw: String) -> Double? {
-    let token = raw.trimmingCharacters(in: .whitespaces).components(separatedBy: " ").first ?? ""
-    let nums = token.components(separatedBy: ":").compactMap { Double($0) }
-    if nums.count == 3 { return nums[0] * 3600 + nums[1] * 60 + nums[2] }
-    if nums.count == 2 { return nums[0] * 60 + nums[1] }
-    return nil
-}
-
-private func cleanVTTText(_ s: String) -> String {
-    var out = ""
-    var inTag = false
-    for ch in s {
-        if ch == "<" { inTag = true }
-        else if ch == ">" { inTag = false }
-        else if !inTag { out.append(ch) }
-    }
-    return out
-        .replacingOccurrences(of: "&amp;", with: "&")
-        .replacingOccurrences(of: "&lt;", with: "<")
-        .replacingOccurrences(of: "&gt;", with: ">")
-        .trimmingCharacters(in: .whitespaces)
 }
 
 /// @StateObject needs an ObservableObject; this thin wrapper just holds the box.
