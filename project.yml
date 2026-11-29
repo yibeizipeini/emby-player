@@ -3,12 +3,21 @@ options:
   bundleIdPrefix: com.yibeizipeini
   deploymentTarget:
     iOS: "26.0"
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer
+    branch: main
 targets:
   EmbyPlayer:
     type: application
     platform: iOS
     sources:
       - Sources
+    dependencies:
+      - package: KSPlayer
+        product: KSPlayerUI
+      - package: KSPlayer
+        product: KSPlayer
     info:
       path: Sources/Info.plist
       properties:
