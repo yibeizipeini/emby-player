@@ -393,7 +393,10 @@ struct HeroCell: View {
         .frame(maxWidth: .infinity)
         .clipped()
         .task(id: item.Id) {
-            logoURL = client.logoURL(item) ?? await TMDBClient.shared.fetchLogoURL(for: item)
+            logoURL = client.logoURL(item)
+            if logoURL == nil {
+                logoURL = await TMDBClient.shared.fetchLogoURL(for: item)
+            }
         }
     }
 
@@ -1084,7 +1087,10 @@ struct DetailView: View {
         // Cast never comes from the Emby server (it returns no People data
         // at all); the app looks the credits up on TMDB itself.
         people = await TMDBClient.shared.fetchPeople(for: base)
-        logoURL = client.logoURL(base) ?? await TMDBClient.shared.fetchLogoURL(for: base)
+        logoURL = client.logoURL(base)
+        if logoURL == nil {
+            logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
+        }
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
