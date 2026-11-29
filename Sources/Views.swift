@@ -159,13 +159,6 @@ struct HomeView: View {
                             hero
                         }
                         rows
-                        Button(role: .destructive) {
-                            client.logout()
-                        } label: {
-                            Text("退出登录（\(client.username)）")
-                                .font(.footnote)
-                        }
-                        .padding(.horizontal)
                     }
                     .padding(.bottom, 10)
                 }
@@ -209,16 +202,6 @@ struct HomeView: View {
                     .foregroundColor(.white)
                     .shadow(color: .black.opacity(0.4), radius: 6, y: 1)
                 Spacer()
-                NavigationLink {
-                    SearchView()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .glassEffect(.regular, in: Circle())
-                }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 52)
@@ -285,6 +268,7 @@ struct TitleLogoView: View {
                 }
             }
             .frame(height: height)
+            .frame(maxWidth: 320)
         } else {
             fallbackText
         }
@@ -368,6 +352,7 @@ struct HeroCell: View {
                         .foregroundColor(.white.opacity(0.75))
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
+                        .frame(maxWidth: .infinity)
                         .padding(.horizontal, 28)
                 }
                 HStack(spacing: 12) {
@@ -387,6 +372,7 @@ struct HeroCell: View {
                 .padding(.top, 6)
                 Spacer().frame(height: 26)
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
         }
         .frame(height: 560)
@@ -765,6 +751,7 @@ struct DetailView: View {
                         }
                         castBlock
                         infoList
+                        resourceBlock
                     }
                     .padding(.horizontal)
                     .padding(.top, 16)
@@ -806,9 +793,17 @@ struct DetailView: View {
                     }
                     TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
                     if !metaParts.isEmpty {
-                        Text(metaParts.joined(separator: " · "))
-                            .font(.subheadline)
-                            .foregroundColor(.white.opacity(0.85))
+                        HStack(spacing: 6) {
+                            ForEach(metaParts, id: \.self) { part in
+                                Text(part)
+                                    .font(.caption).bold()
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(.white.opacity(0.18))
+                                    .clipShape(Capsule())
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -870,16 +865,7 @@ struct DetailView: View {
     @ViewBuilder
     private var playBlock: some View {
         if let target = playTarget {
-            VStack(alignment: .leading, spacing: 9) {
-                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color(UIColor.label).opacity(0.25))
-                        Capsule().fill(Color.red)
-                            .scaleEffect(x: min(1, CGFloat(target.resumeTicks) / CGFloat(total)), y: 1, anchor: .leading)
-                    }
-                    .frame(height: 4)
-                    .clipShape(Capsule())
-                }
+            VStack(alignment: .leading, spacing: 10) {
                 Button {
                     playItem = target
                 } label: {
@@ -887,11 +873,31 @@ struct DetailView: View {
                         .font(.headline)
                         .foregroundColor(Color(UIColor.systemBackground))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 13)
                         .background(Color(UIColor.label))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
+                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
+                    let frac = min(1, Double(target.resumeTicks) / Double(total))
+                    VStack(alignment: .leading, spacing: 5) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color(UIColor.label).opacity(0.18))
+                                Capsule().fill(Color.red)
+                                    .frame(width: geo.size.width * CGFloat(frac))
+                            }
+                        }
+                        .frame(height: 6)
+                        HStack {
+                            Text("已观看 \(Int(frac * 100))%")
+                            Spacer()
+                            Text("还剩 \(formatDuration(total - target.resumeTicks))")
+                        }
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                    }
+                }
             }
         }
     }
@@ -1014,12 +1020,14 @@ struct DetailView: View {
                         }
                     }
                 }
-                VStack(spacing: 14) {
-                    ForEach(shownEpisodes) { ep in
-                        NavigationLink(value: ep) {
-                            EpisodeRow(episode: ep)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(shownEpisodes) { ep in
+                            NavigationLink(value: ep) {
+                                EpisodeCard(episode: ep)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1052,14 +1060,90 @@ struct DetailView: View {
                                 .foregroundStyle(Color(UIColor.label))
                         }
                         .font(.subheadline)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 10)
                         if i < rows.count - 1 {
                             Divider()
                         }
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .glassCard(cornerRadius: 14)
             }
         }
+    }
+
+    // MARK: resource availability + media source details
+
+    @ViewBuilder
+    private var resourceBlock: some View {
+        if current.MediaSources?.first != nil || !isSeries {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("资源详情")
+                    .font(.headline)
+                    .foregroundStyle(Color(UIColor.label))
+                if let src = current.MediaSources?.first {
+                    VStack(spacing: 0) {
+                        resourceRow("状态", "有资源 · 可播放", green: true)
+                        if let s = src.Size, s > 0 {
+                            resourceRow("文件大小", ByteCountFormatter.string(fromByteCount: s, countStyle: .file))
+                        }
+                        if let c = src.Container, !c.isEmpty {
+                            resourceRow("格式", c.uppercased())
+                        }
+                        if let vs = src.MediaStreams?.first(where: { $0.type == "Video" }) {
+                            if let w = vs.Width, let h = vs.Height {
+                                resourceRow("分辨率", "\(w) × \(h)")
+                            }
+                            if let codec = vs.Codec, !codec.isEmpty {
+                                resourceRow("视频编码", codec.uppercased())
+                            }
+                        }
+                        if let b = src.Bitrate, b > 0 {
+                            resourceRow("比特率", String(format: "%.1f Mbps", Double(b) / 1_000_000))
+                        }
+                        if let aus = src.MediaStreams?.first(where: { $0.type == "Audio" }) {
+                            var parts: [String] = []
+                            if let codec = aus.Codec, !codec.isEmpty { parts.append(codec.uppercased()) }
+                            if let ch = aus.Channels { parts.append("\(ch) 声道") }
+                            if !parts.isEmpty {
+                                resourceRow("音频", parts.joined(separator: " · "))
+                            }
+                        }
+                        if let subs = src.MediaStreams?.filter({ $0.type == "Subtitle" }), !subs.isEmpty {
+                            resourceRow("字幕", "\(subs.count) 条")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .glassCard(cornerRadius: 14)
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text("暂无可用资源")
+                            .font(.subheadline)
+                            .foregroundStyle(Color(UIColor.label))
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(cornerRadius: 14)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func resourceRow(_ title: String, _ value: String, green: Bool = false) -> some View {
+        HStack {
+            Text(title)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
+            Spacer()
+            Text(value)
+                .foregroundStyle(green ? Color.green : Color(UIColor.label))
+        }
+        .font(.subheadline)
+        .padding(.vertical, 10)
     }
 
     private func load() async {
@@ -1246,9 +1330,11 @@ struct EpisodeCard: View {
             .overlay(alignment: .bottom) {
                 if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     ZStack(alignment: .leading) {
-                        Rectangle().fill(Color(UIColor.label).opacity(0.3)).frame(height: 3)
-                        Rectangle().fill(Color.red).frame(width: 208 * CGFloat(pct) / 100, height: 3)
+                        Capsule().fill(Color.black.opacity(0.35)).frame(width: 192, height: 4)
+                        Capsule().fill(Color.red).frame(width: 192 * CGFloat(pct) / 100, height: 4)
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
                 }
             }
             Text(title)
@@ -1322,51 +1408,145 @@ struct SearchView: View {
     }
 }
 
-// MARK: - Libraries (tab)
+// MARK: - Account (tab): Emby login info + libraries
 
-struct LibrariesView: View {
+struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
-    @State private var views: [EmbyItem] = []
+    @State private var server = ""
+    @State private var user = ""
+    @State private var pass = ""
+    @State private var busy = false
     @State private var errorText = ""
+    @State private var savedTip = false
+    @State private var views: [EmbyItem] = []
+    @State private var libError = ""
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 20) {
+                    accountCard
+                    if savedTip {
+                        Text("已保存，登录信息已更新")
+                            .font(.footnote)
+                            .foregroundColor(.green)
+                    }
                     if !errorText.isEmpty {
                         Text(errorText)
-                            .foregroundColor(.red)
                             .font(.footnote)
+                            .foregroundColor(.red)
                     }
-                    ForEach(views) { v in
-                        NavigationLink {
-                            LibraryView(folder: v)
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: icon(for: v))
-                                    .font(.title3)
-                                    .foregroundStyle(Color(UIColor.label))
-                                    .frame(width: 30)
-                                Text(v.Name)
-                                    .font(.headline)
-                                    .foregroundStyle(Color(UIColor.label))
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .foregroundColor(Color(UIColor.label).opacity(0.5))
-                            }
-                            .padding(14)
-                            .glassCard(cornerRadius: 14)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    librariesSection
                 }
                 .padding()
             }
         }
-        .navigationTitle("資源庫")
-        .task { await load() }
-        .refreshable { await load() }
+        .navigationTitle("账户")
+        .task { await loadLibs() }
+        .refreshable { await loadLibs() }
+        .onAppear {
+            if server.isEmpty { server = client.server }
+            if user.isEmpty { user = client.username }
+        }
+    }
+
+    private var accountCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.title3)
+                Text("Emby 登录信息")
+                    .font(.headline)
+                Spacer()
+                Text(client.username)
+                    .font(.subheadline)
+                    .foregroundColor(Color(UIColor.label).opacity(0.6))
+            }
+            VStack(spacing: 0) {
+                acctField(icon: "server.rack") {
+                    TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Divider().overlay(Color(UIColor.label).opacity(0.25))
+                acctField(icon: "person.fill") {
+                    TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Divider().overlay(Color(UIColor.label).opacity(0.25))
+                acctField(icon: "lock.fill") {
+                    SecureField("", text: $pass, prompt: Text("密码（修改时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                }
+            }
+            Button {
+                Task { await saveLogin() }
+            } label: {
+                if busy {
+                    ProgressView().tint(Color(UIColor.label))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                } else {
+                    Text("保存并重新登录")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
+            Text("换服务器或账号时，在这里改完直接保存即可，不用退出登录。")
+                .font(.caption)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
+        }
+        .padding(16)
+        .glassCard(cornerRadius: 16)
+    }
+
+    private func acctField<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .frame(width: 22)
+                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private var librariesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("媒体库")
+                .font(.headline)
+                .foregroundStyle(Color(UIColor.label))
+            if !libError.isEmpty {
+                Text(libError)
+                    .foregroundColor(.red)
+                    .font(.footnote)
+            }
+            ForEach(views) { v in
+                NavigationLink {
+                    LibraryView(folder: v)
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: icon(for: v))
+                            .font(.title3)
+                            .foregroundStyle(Color(UIColor.label))
+                            .frame(width: 30)
+                        Text(v.Name)
+                            .font(.headline)
+                            .foregroundStyle(Color(UIColor.label))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundColor(Color(UIColor.label).opacity(0.5))
+                    }
+                    .padding(14)
+                    .glassCard(cornerRadius: 14)
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func icon(for v: EmbyItem) -> String {
@@ -1378,12 +1558,27 @@ struct LibrariesView: View {
         }
     }
 
-    private func load() async {
+    private func saveLogin() async {
+        busy = true
+        errorText = ""
+        savedTip = false
+        do {
+            try await client.login(server: server, username: user, password: pass)
+            pass = ""
+            savedTip = true
+            await loadLibs()
+        } catch {
+            errorText = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func loadLibs() async {
         do {
             views = try await client.fetchViews()
-            errorText = ""
+            libError = ""
         } catch {
-            errorText = "載入失敗：\(error.localizedDescription)"
+            libError = "加载失败：\(error.localizedDescription)"
         }
     }
 }
@@ -1395,59 +1590,109 @@ struct SettingsView: View {
     @State private var confirmLogout = false
     @AppStorage("tmdb_api_key") private var tmdbKey = ""
     @State private var tmdbDraft = ""
+    @State private var tmdbSaved = false
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                VStack(spacing: 12) {
-                    settingRow(title: "伺服器", value: client.server)
-                    settingRow(title: "帳號", value: client.username)
-                    settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.11")
-                    tmdbRow
+                VStack(alignment: .leading, spacing: 20) {
+                    sectionHeader("播放")
+                    VStack(spacing: 0) {
+                        settingRow(icon: "cpu", title: "播放内核", value: "KSPlayer · FFmpeg 直放")
+                    }
+                    .glassCard(cornerRadius: 14)
+
+                    sectionHeader("演员数据")
+                    tmdbCard
+
+                    sectionHeader("关于")
+                    VStack(spacing: 0) {
+                        settingRow(icon: "info.circle", title: "版本", value: "2.12")
+                    }
+                    .glassCard(cornerRadius: 14)
+
                     Button {
                         confirmLogout = true
                     } label: {
-                        Text("登出")
-                            .font(.headline)
-                            .foregroundColor(.red)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
+                        HStack {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                            Text("退出登录")
+                                .font(.headline)
+                        }
+                        .foregroundColor(.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
                     }
                     .glassCard(cornerRadius: 14)
-                    .padding(.top, 8)
+                    .padding(.top, 4)
                 }
                 .padding()
             }
         }
-        .navigationTitle("設置")
-        .confirmationDialog("確定要登出嗎？", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("登出", role: .destructive) { client.logout() }
+        .navigationTitle("设置")
+        .confirmationDialog("确定要退出登录吗？", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) { client.logout() }
             Button("取消", role: .cancel) {}
         }
     }
 
-    private var tmdbRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("TMDB 演員數據")
-                    .foregroundColor(Color(UIColor.label).opacity(0.65))
-                Spacer()
-                Text(tmdbKey.isEmpty ? "未填密鑰" : "已啟用")
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline).bold()
+            .foregroundColor(Color(UIColor.label).opacity(0.55))
+            .padding(.leading, 4)
+    }
+
+    private func settingRow(icon: String, title: String, value: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .frame(width: 22)
+                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            Text(title)
+                .foregroundStyle(Color(UIColor.label))
+            Spacer()
+            Text(value)
+                .foregroundColor(Color(UIColor.label).opacity(0.6))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(14)
+    }
+
+    private var tmdbCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "person.2.fill")
+                    .frame(width: 22)
+                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                Text("TMDB 演员数据")
                     .foregroundStyle(Color(UIColor.label))
+                Spacer()
+                Text(tmdbKey.isEmpty ? "未填密钥" : "已启用")
+                    .font(.caption).bold()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(tmdbKey.isEmpty ? Color(UIColor.label).opacity(0.12) : Color.green.opacity(0.25))
+                    .clipShape(Capsule())
             }
-            TextField("貼上 TMDB API 密鑰 (v3)", text: $tmdbDraft)
+            TextField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-            HStack(alignment: .bottom) {
-                Text("演員表由 App 自己去 TMDB 查（Emby 伺服器沒有演員數據）。密鑰免費：themoviedb.org 註冊後，頭像 → 設定 → API 裡建立。")
-                    .font(.caption2)
-                    .foregroundColor(Color(UIColor.label).opacity(0.55))
+            Text("演员表由 App 自己去 TMDB 查（Emby 服务器没有演员数据）。密钥免费：themoviedb.org 注册后，头像 → 设置 → API 里创建。")
+                .font(.caption2)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
+            HStack {
                 Spacer()
+                if tmdbSaved {
+                    Text("已保存")
+                        .font(.subheadline)
+                        .foregroundColor(.green)
+                }
                 Button("保存") {
                     tmdbKey = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    tmdbSaved = true
                 }
                 .font(.subheadline).bold()
             }
@@ -1456,18 +1701,5 @@ struct SettingsView: View {
         .glassCard(cornerRadius: 14)
         .onAppear { tmdbDraft = tmdbKey }
     }
-
-    private func settingRow(title: String, value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundColor(Color(UIColor.label).opacity(0.65))
-            Spacer()
-            Text(value)
-                .foregroundStyle(Color(UIColor.label))
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 14)
-    }
 }
+

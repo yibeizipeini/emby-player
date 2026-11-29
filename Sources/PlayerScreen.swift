@@ -8,6 +8,79 @@ import KSPlayer
 /// Reference box for playback position, written by KSPlayer's onPlay callback
 /// (which fires on the main actor from the layer delegate) and read by the
 /// progress timer / stop reporting.
+/// Hosts KSPlayer's view inside a persistent UIKit container that
+/// owns the tap gesture — the architecture of KSPlayer's official
+/// UIKit VideoPlayerView. The container and its recognizer never
+/// change for the life of the screen, while KSPlayer swaps its
+/// rendering view INSIDE the container (its layer re-parents the
+/// new view into the old view's superview), so taps keep arriving
+/// no matter how often the inner view is replaced. A SwiftUI
+/// gesture on the bare KSVideoPlayer, by contrast, lives on the
+/// very view KSPlayer swaps out, which is why it only worked
+/// sometimes.
+struct KSPlayerContainer: UIViewRepresentable {
+    var coordinator: KSVideoPlayer.Coordinator
+    var url: URL
+    var options: KSOptions
+    var onStateChanged: (KSPlayerLayer, KSPlayerState) -> Void
+    var onTap: () -> Void
+
+    final class ContainerView: UIView {
+        var onTap: (() -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .black
+            let tap = UITapGestureRecognizer(target: self,
+                                             action: #selector(handleTap))
+            tap.cancelsTouchesInView = false
+            addGestureRecognizer(tap)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        @objc private func handleTap() { onTap?() }
+    }
+
+    func makeCoordinator() -> KSVideoPlayer.Coordinator { coordinator }
+
+    func makeUIView(context: Context) -> ContainerView {
+        let container = ContainerView()
+        container.onTap = onTap
+        context.coordinator.onStateChanged = onStateChanged
+        host(context.coordinator.makeView(url: url, options: options), in: container)
+        return container
+    }
+
+    func updateUIView(_ container: ContainerView, context: Context) {
+        container.onTap = onTap
+        context.coordinator.onStateChanged = onStateChanged
+        if context.coordinator.playerLayer?.url != url {
+            host(context.coordinator.makeView(url: url, options: options), in: container)
+        } else if let pv = context.coordinator.playerLayer?.player.view, pv.superview !== container {
+            host(pv, in: container)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: ContainerView, coordinator: KSVideoPlayer.Coordinator) {
+        coordinator.resetPlayer()
+    }
+
+    private func host(_ view: UIView, in container: ContainerView) {
+        if view.superview !== container {
+            view.removeFromSuperview()
+            container.insertSubview(view, at: 0)
+        }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        ])
+    }
+}
+
 final class PlaybackProgressBox {
     var seconds: Double = 0
     var total: Double = 0
@@ -71,20 +144,15 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            KSVideoPlayer(coordinator: coordinator,
-                          url: client.directStreamURL(item),
-                          options: options)
-                .onStateChanged { _, state in
-                    playerState = state
-                    if state == .readyToPlay { reloadTracks() }
-                }
+            KSPlayerContainer(coordinator: coordinator,
+                              url: client.directStreamURL(item),
+                              options: options,
+                              onStateChanged: { _, state in
+                                  playerState = state
+                                  if state == .readyToPlay { reloadTracks() }
+                              },
+                              onTap: { toggleControls() })
                 .ignoresSafeArea()
-                // Same recipe as KSPlayer's official SwiftUI player:
-                // the tap gesture hangs on the player view itself, so
-                // its host is the player's own container. KSPlayer can
-                // swap rendering views inside that container all it
-                // wants; the gesture still receives every tap.
-                .onTapGesture { toggleControls() }
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
@@ -95,7 +163,7 @@ struct PlayerScreen: View {
                     .scaleEffect(1.4)
             }
             if playerState == .error {
-                Text("播放出錯，請返回重試")
+                Text("播放出错，请返回重试")
                     .font(.headline)
                     .foregroundColor(.white)
                     .padding(.horizontal, 16)
@@ -182,11 +250,13 @@ struct PlayerScreen: View {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 20))
+                        .font(.system(size: 19))
                         .foregroundColor(.white)
-                        .frame(width: 50, height: 50)
+                        .frame(width: 46, height: 46)
+                        .glassEffect(.regular, in: Circle())
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
                 skipButton(icon: "goforward.15", seconds: 15)
             }
 
@@ -405,7 +475,7 @@ struct PlayerScreen: View {
     private var audioMenu: some View {
         Menu {
             if audioTracks.isEmpty {
-                Button("無可選音軌") {}
+                Button("无可选音轨") {}
                     .disabled(true)
             }
             ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
@@ -452,7 +522,7 @@ struct PlayerScreen: View {
                 }
             }
             if subtitleInfos.isEmpty {
-                Button("無可選字幕") {}
+                Button("无可选字幕") {}
                     .disabled(true)
             }
         } label: {
@@ -472,11 +542,13 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 16))
+                .font(.system(size: 15))
                 .foregroundColor(.white)
-                .frame(width: 38, height: 38)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular, in: Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.plain)
     }
 
     private func togglePlay() {

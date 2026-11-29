@@ -52,6 +52,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
         case People, Genres, CommunityRating, DateCreated, BackdropImageTags
         case CollectionType
+        case MediaSources
         case Width, Height
         case type = "Type"
     }
@@ -73,6 +74,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     let BackdropImageTags: [String]?
     let Width: Int?
     let Height: Int?
+    let MediaSources: [EmbyMediaSource]?
 
     struct ItemUserData: Decodable, Hashable {
         let PlaybackPositionTicks: Int64?
@@ -83,6 +85,30 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     var resumeTicks: Int64 {
         UserData?.PlaybackPositionTicks ?? 0
     }
+}
+
+struct EmbyMediaStream: Decodable, Hashable {
+    let Codec: String?
+    let Width: Int?
+    let Height: Int?
+    let Channels: Int?
+    let Language: String?
+    let DisplayTitle: String?
+    let type: String?
+
+    enum CodingKeys: String, CodingKey {
+        case Codec, Width, Height, Channels, Language, DisplayTitle
+        case type = "Type"
+    }
+}
+
+struct EmbyMediaSource: Decodable, Hashable {
+    let Id: String?
+    let Name: String?
+    let Size: Int64?
+    let Container: String?
+    let Bitrate: Int?
+    let MediaStreams: [EmbyMediaStream]?
 }
 
 @MainActor
@@ -204,7 +230,7 @@ final class EmbyClient: ObservableObject {
 
     /// Full single-item detail: People (cast), Genres, rating, backdrop tags.
     func fetchItemDetail(id: String) async throws -> EmbyItem {
-        let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres&EnableUserData=true"
+        let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres,MediaSources&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(EmbyItem.self, from: data)

@@ -51,14 +51,14 @@ struct MainTabView: View {
     var body: some View {
         TabView {
             HomeView()
-                .tabItem { Label("首頁", systemImage: "house.fill") }
+                .tabItem { Label("首页", systemImage: "house.fill") }
             NavigationStack {
-                LibrariesView()
+                AccountView()
                     .navigationDestination(for: EmbyItem.self) { item in
                         ItemDestination(item: item)
                     }
             }
-            .tabItem { Label("資源庫", systemImage: "rectangle.stack.fill") }
+            .tabItem { Label("账户", systemImage: "person.crop.circle.fill") }
             NavigationStack {
                 SearchView()
                     .navigationDestination(for: EmbyItem.self) { item in
@@ -69,7 +69,7 @@ struct MainTabView: View {
             NavigationStack {
                 SettingsView()
             }
-            .tabItem { Label("設置", systemImage: "gearshape.fill") }
+            .tabItem { Label("设置", systemImage: "gearshape.fill") }
         }
     }
 }
