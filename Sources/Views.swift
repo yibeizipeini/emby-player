@@ -1102,13 +1102,8 @@ struct DetailView: View {
                         if let b = src.Bitrate, b > 0 {
                             resourceRow("比特率", String(format: "%.1f Mbps", Double(b) / 1_000_000))
                         }
-                        if let aus = src.MediaStreams?.first(where: { $0.type == "Audio" }) {
-                            var parts: [String] = []
-                            if let codec = aus.Codec, !codec.isEmpty { parts.append(codec.uppercased()) }
-                            if let ch = aus.Channels { parts.append("\(ch) 声道") }
-                            if !parts.isEmpty {
-                                resourceRow("音频", parts.joined(separator: " · "))
-                            }
+                        if let audio = audioSummary(src) {
+                            resourceRow("音频", audio)
                         }
                         if let subs = src.MediaStreams?.filter({ $0.type == "Subtitle" }), !subs.isEmpty {
                             resourceRow("字幕", "\(subs.count) 条")
@@ -1132,6 +1127,14 @@ struct DetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func audioSummary(_ src: EmbyMediaSource) -> String? {
+        guard let aus = src.MediaStreams?.first(where: { $0.type == "Audio" }) else { return nil }
+        var parts: [String] = []
+        if let codec = aus.Codec, !codec.isEmpty { parts.append(codec.uppercased()) }
+        if let ch = aus.Channels { parts.append("\(ch) 声道") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func resourceRow(_ title: String, _ value: String, green: Bool = false) -> some View {
