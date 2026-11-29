@@ -28,6 +28,14 @@ struct EmbyPerson: Decodable, Identifiable {
         case Id, Name, Role, PrimaryImageTag
         case type = "Type"
     }
+
+    init(id: String?, name: String?, role: String?, type: String?, primaryImageTag: String?) {
+        Id = id
+        Name = name
+        Role = role
+        self.type = type
+        PrimaryImageTag = primaryImageTag
+    }
 }
 
 struct EmbyItem: Decodable, Identifiable {
@@ -201,16 +209,37 @@ final class EmbyClient: ObservableObject {
 
     /// People-only fetch with its own tolerant decode, so a bad field
     /// elsewhere in the full item payload cannot take the cast row down.
+    /// People fetch parsed with JSONSerialization on purpose: strict
+    /// Decodable fails the whole cast when one person's field has an
+    /// unexpected type (e.g. a numeric Id), which is exactly what some
+    /// servers return. This parser tolerates per-field type surprises.
     func fetchPeople(id: String) async -> [EmbyPerson] {
-        struct PeopleWrap: Decodable { let People: [EmbyPerson]? }
         let paths = [
             "/Users/\(userId)/Items/\(id)?Fields=People&EnableUserData=true",
             "/Users/\(userId)/Items/\(id)"
         ]
         for path in paths {
-            if let (data, _) = try? await URLSession.shared.data(for: makeRequest(path: path)),
-               let wrap = try? JSONDecoder().decode(PeopleWrap.self, from: data),
-               let people = wrap.People, !people.isEmpty {
+            guard let (data, _) = try? await URLSession.shared.data(for: makeRequest(path: path)),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = obj["People"] as? [[String: Any]], !arr.isEmpty else {
+                continue
+            }
+            let people = arr.compactMap { d -> EmbyPerson? in
+                let pid: String?
+                if let str = d["Id"] as? String {
+                    pid = str
+                } else if let num = d["Id"] as? NSNumber {
+                    pid = num.stringValue
+                } else {
+                    pid = nil
+                }
+                return EmbyPerson(id: pid,
+                                  name: d["Name"] as? String,
+                                  role: d["Role"] as? String,
+                                  type: d["Type"] as? String,
+                                  primaryImageTag: d["PrimaryImageTag"] as? String)
+            }
+            if !people.isEmpty {
                 return people
             }
         }

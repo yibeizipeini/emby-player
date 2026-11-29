@@ -541,25 +541,23 @@ struct DetailView: View {
     var body: some View {
         ZStack {
             AppBackground()
-            GeometryReader { geo in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        header
-                        VStack(alignment: .leading, spacing: 18) {
-                            titleBlock
-                            playBlock
-                            overviewBlock
-                            castBlock
-                            if isSeries {
-                                episodesBlock
-                            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    VStack(alignment: .leading, spacing: 18) {
+                        titleBlock
+                        playBlock
+                        overviewBlock
+                        castBlock
+                        if isSeries {
+                            episodesBlock
                         }
-                        .padding(.horizontal)
-                        .padding(.top, 16)
-                        .padding(.bottom, 28)
                     }
-                    .frame(width: geo.size.width)
+                    .padding(.horizontal)
+                    .padding(.top, 16)
+                    .padding(.bottom, 28)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .navigationTitle(current.SeriesName ?? current.Name)
@@ -573,28 +571,30 @@ struct DetailView: View {
     // MARK: header: backdrop banner + poster overlay
 
     private var header: some View {
-        ZStack(alignment: .bottomLeading) {
-            backdropImage
-            LinearGradient(colors: [.clear, .black.opacity(0.45), .black.opacity(0.88)],
-                           startPoint: .top, endPoint: .bottom)
-            HStack(alignment: .bottom, spacing: 12) {
-                posterThumb
-                if let r = current.CommunityRating {
-                    Text("★ \(String(format: "%.1f", r))")
-                        .font(.subheadline).bold()
-                        .foregroundColor(.yellow)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .glassChip()
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                backdropImage
+                LinearGradient(colors: [.clear, .black.opacity(0.45), .black.opacity(0.88)],
+                               startPoint: .top, endPoint: .bottom)
+                HStack(alignment: .bottom, spacing: 12) {
+                    posterThumb
+                    if let r = current.CommunityRating {
+                        Text("★ \(String(format: "%.1f", r))")
+                            .font(.subheadline).bold()
+                            .foregroundColor(.yellow)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .glassChip()
+                    }
+                    Spacer()
                 }
-                Spacer()
+                .padding(.horizontal)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal)
-            .padding(.bottom, 12)
+            .frame(width: geo.size.width, height: 300)
+            .clipped()
         }
         .frame(height: 300)
-        .frame(maxWidth: .infinity)
-        .clipped()
     }
 
     private var backdropImage: some View {
@@ -714,14 +714,13 @@ struct DetailView: View {
         if let target = playTarget {
             VStack(alignment: .leading, spacing: 9) {
                 if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.25)).frame(height: 4)
-                            Capsule().fill(Color.red)
-                                .frame(width: geo.size.width * CGFloat(target.resumeTicks) / CGFloat(total), height: 4)
-                        }
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.25))
+                        Capsule().fill(Color.red)
+                            .scaleEffect(x: min(1, CGFloat(target.resumeTicks) / CGFloat(total)), y: 1, anchor: .leading)
                     }
                     .frame(height: 4)
+                    .clipShape(Capsule())
                 }
                 Button {
                     playItem = target
@@ -1196,7 +1195,7 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.1")
+                    settingRow(title: "版本", value: "2.2")
                     Button {
                         confirmLogout = true
                     } label: {

@@ -23,6 +23,7 @@ struct PlayerScreen: View {
     @State private var batteryLevel: Float = -1
     @State private var netSpeedBps: Int64?
     @State private var lastBytesRead: Int64?
+    @State private var speedSamples: [Int64] = []
 
     init(item: EmbyItem) {
         self.item = item
@@ -46,29 +47,11 @@ struct PlayerScreen: View {
                               options: options,
                               title: item.Name)
                 .ignoresSafeArea()
-            HStack(alignment: .top, spacing: 10) {
-                Button {
-                    reportStopped()
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .glassEffect(.regular, in: Circle())
-                }
-                .buttonStyle(.plain)
-                Text(item.Name)
-                    .font(.subheadline).bold()
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 12)
-                    .frame(height: 38)
-                    .glassEffect(.regular, in: Capsule())
+            HStack {
                 Spacer()
                 statusPill
+                Spacer()
             }
-            .padding(.horizontal, 14)
             .padding(.top, 10)
         }
         .onAppear {
@@ -140,7 +123,9 @@ struct PlayerScreen: View {
         if let info = coordinator.playerLayer?.player.dynamicInfo {
             let bytes = Int64(info.bytesRead)
             if let last = lastBytesRead, bytes >= last {
-                netSpeedBps = bytes - last
+                speedSamples.append(bytes - last)
+                if speedSamples.count > 5 { speedSamples.removeFirst() }
+                netSpeedBps = speedSamples.reduce(0, +) / Int64(speedSamples.count)
             }
             lastBytesRead = bytes
         }
