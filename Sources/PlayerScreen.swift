@@ -63,6 +63,10 @@ struct PlayerScreen: View {
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
     @State private var showSubtitles = false
+    @AppStorage("sub_font_size") private var subFontSize: Double = 16
+    @AppStorage("sub_bold") private var subBold: Bool = true
+    @AppStorage("sub_color") private var subColor: String = "white"
+    @State private var mediaBadges: [String] = []
     @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
@@ -137,7 +141,16 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            // The chrome MUST be bound to showControls: it was rendered
+            // unconditionally, so the state flipped (and logged) on taps
+            // and on the auto-hide timer while nothing on screen ever
+            // changed - the real cause of "tap the blank area and the
+            // controls won't hide" all along. Hit testing follows
+            // visibility so hidden controls can't eat player taps.
             chrome
+                .opacity(showControls ? 1 : 0)
+                .allowsHitTesting(showControls)
+                .animation(.easeInOut(duration: 0.25), value: showControls)
             if showEpisodes {
                 episodePanel
                     .transition(.move(edge: .trailing))
@@ -171,6 +184,7 @@ struct PlayerScreen: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
+            refreshBadges(for: currentItem)
             systemVolume = AVAudioSession.sharedInstance().outputVolume
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
@@ -335,6 +349,21 @@ struct PlayerScreen: View {
                             .foregroundColor(.white)
                             .lineLimit(1)
                     }
+                    if !mediaBadges.isEmpty {
+                        HStack(spacing: 5) {
+                            ForEach(mediaBadges, id: \.self) { b in
+                                Text(b)
+                                    .font(.caption2).bold()
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(.white.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.top, 3)
+                    }
                 }
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 Spacer()
@@ -354,7 +383,8 @@ struct PlayerScreen: View {
                 Text(formatTime(sliderValue))
                     .font(.caption).bold().monospacedDigit()
                     .foregroundColor(.white)
-                    .frame(width: 42)
+                    .lineLimit(1)
+                    .frame(width: 60)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 GeometryReader { geo in
                     let w = geo.size.width
@@ -402,7 +432,8 @@ struct PlayerScreen: View {
                 Text("-" + formatTime(max(totalTime - sliderValue, 0)))
                     .font(.caption).bold().monospacedDigit()
                     .foregroundColor(.white)
-                    .frame(width: 42)
+                    .lineLimit(1)
+                    .frame(width: 60)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
@@ -571,12 +602,84 @@ struct PlayerScreen: View {
                         }
                         .padding(.bottom, 18)
                     }
+                    Divider().overlay(Color.white.opacity(0.12))
+                    VStack(alignment: .leading, spacing: 13) {
+                        Text("字幕设置")
+                            .font(.subheadline).bold()
+                            .foregroundColor(.white.opacity(0.85))
+                        HStack(spacing: 8) {
+                            Text("字号")
+                                .font(.subheadline)
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer()
+                            subSizeChip(13, "小")
+                            subSizeChip(16, "标准")
+                            subSizeChip(20, "大")
+                            subSizeChip(24, "特大")
+                        }
+                        HStack(spacing: 8) {
+                            Text("加粗")
+                                .font(.subheadline)
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer()
+                            Button {
+                                subBold.toggle()
+                            } label: {
+                                Text(subBold ? "开" : "关")
+                                    .font(.caption).bold()
+                                    .foregroundColor(subBold ? .black : .white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(subBold ? Color.white : Color.white.opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        HStack(spacing: 8) {
+                            Text("颜色")
+                                .font(.subheadline)
+                                .foregroundColor(.white.opacity(0.7))
+                            Spacer()
+                            subColorDot("white", .white)
+                            subColorDot("yellow", .yellow)
+                            subColorDot("cyan", .cyan)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
                 .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
             }
         }
+    }
+
+    private func subSizeChip(_ size: Double, _ label: String) -> some View {
+        Button {
+            subFontSize = size
+        } label: {
+            Text(label)
+                .font(.caption).bold()
+                .foregroundColor(subFontSize == size ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(subFontSize == size ? Color.white : Color.white.opacity(0.14))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func subColorDot(_ name: String, _ color: Color) -> some View {
+        Button {
+            subColor = name
+        } label: {
+            Circle()
+                .fill(color)
+                .frame(width: 22, height: 22)
+                .overlay(Circle().stroke(Color.white, lineWidth: subColor == name ? 2.5 : 0))
+        }
+        .buttonStyle(.plain)
     }
 
     private func subtitleRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -834,7 +937,86 @@ struct PlayerScreen: View {
         sliderValue = 0
         currentItem = ep
         setupReporting()
+        refreshBadges(for: ep)
         pokeControls()
+    }
+
+    // MARK: - Media badges (HDR / Dolby / resolution / codec / audio)
+
+    private func refreshBadges(for item: EmbyItem) {
+        if item.MediaSources != nil {
+            mediaBadges = computeBadges(item)
+            return
+        }
+        mediaBadges = []
+        Task {
+            if let d = try? await client.fetchItemDetail(id: item.Id) {
+                mediaBadges = computeBadges(d)
+            }
+        }
+    }
+
+    private func computeBadges(_ item: EmbyItem) -> [String] {
+        guard let streams = item.MediaSources?.first?.MediaStreams else { return [] }
+        var out: [String] = []
+        let videos = streams.filter { $0.type == "Video" }
+        let v = videos.max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
+        if let v {
+            let rangeType = (v.VideoRangeType ?? "").uppercased()
+            let range = (v.VideoRange ?? "").uppercased()
+            let profile = (v.Profile ?? "").lowercased()
+            let disp = (v.DisplayTitle ?? "").uppercased()
+            let transfer = (v.ColorTransfer ?? "").lowercased()
+            if rangeType.hasPrefix("DOVI") || range == "DOVI" || profile.contains("dvhe") || profile.contains("dvav") || disp.contains("DOVI") {
+                out.append("杜比视界")
+            } else if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+") {
+                out.append("HDR10+")
+            } else if range == "HDR10" || rangeType == "HDR10" || transfer == "smpte2084" {
+                out.append("HDR10")
+            } else if range == "HLG" || transfer == "arib-std-b67" {
+                out.append("HLG")
+            }
+            let w = v.Width ?? item.Width ?? 0
+            let h = v.Height ?? item.Height ?? 0
+            if h >= 2000 || w >= 3800 {
+                out.append("4K")
+            } else if h >= 1000 || w >= 1900 {
+                out.append("1080P")
+            } else if h >= 700 || w >= 1200 {
+                out.append("720P")
+            }
+            switch (v.Codec ?? "").lowercased() {
+            case "hevc": out.append("HEVC")
+            case "av1": out.append("AV1")
+            case "vp9": out.append("VP9")
+            case "h264": out.append("H.264")
+            default: break
+            }
+            if v.BitDepth == 10 {
+                out.append("10bit")
+            }
+        }
+        let audios = streams.filter { $0.type == "Audio" }
+        let a = audios.first { $0.IsDefault == true } ?? audios.first
+        if let a {
+            let profile = a.Profile ?? ""
+            let disp = a.DisplayTitle ?? ""
+            let codec = (a.Codec ?? "").lowercased()
+            if profile.localizedCaseInsensitiveContains("atmos") || disp.localizedCaseInsensitiveContains("atmos") {
+                out.append("杜比全景声")
+            } else if profile.localizedCaseInsensitiveContains("dts:x") || disp.localizedCaseInsensitiveContains("dts:x") {
+                out.append("DTS:X")
+            } else if codec == "truehd" {
+                out.append("TrueHD")
+            } else if profile.localizedCaseInsensitiveContains("dts-hd ma") || disp.localizedCaseInsensitiveContains("dts-hd ma") {
+                out.append("DTS-HD MA")
+            } else if codec == "eac3" {
+                out.append("杜比数字+")
+            } else if codec == "dts" {
+                out.append("DTS")
+            }
+        }
+        return out
     }
 
     // MARK: - Controls plumbing
@@ -1078,6 +1260,17 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 struct SubtitleOverlay: View {
     @ObservedObject var model: SubtitleModel
     var bottomPadding: CGFloat = 92
+    @AppStorage("sub_font_size") private var fontSize: Double = 16
+    @AppStorage("sub_bold") private var fontBold: Bool = true
+    @AppStorage("sub_color") private var colorName: String = "white"
+
+    private var textColor: Color {
+        switch colorName {
+        case "yellow": return .yellow
+        case "cyan": return .cyan
+        default: return .white
+        }
+    }
 
     var body: some View {
         VStack {
@@ -1088,11 +1281,11 @@ struct SubtitleOverlay: View {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxHeight: 64)
+                            .frame(maxHeight: 64 * fontSize / 16)
                     } else if let text = part.text?.string, !text.isEmpty {
                         Text(text)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
+                            .font(.system(size: fontSize, weight: fontBold ? .bold : .regular))
+                            .foregroundColor(textColor)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)

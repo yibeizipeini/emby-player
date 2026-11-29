@@ -109,6 +109,7 @@ struct EmbyMediaStream: Decodable, Hashable {
     let Level: Double?
     let AspectRatio: String?
     let VideoRange: String?
+    let VideoRangeType: String?
     let ColorSpace: String?
     let ColorTransfer: String?
     let ColorPrimaries: String?
@@ -122,7 +123,7 @@ struct EmbyMediaStream: Decodable, Hashable {
     enum CodingKeys: String, CodingKey {
         case Codec, Width, Height, Channels, Language, DisplayTitle
         case BitRate, AverageFrameRate, RealFrameRate, Profile, Level
-        case AspectRatio, VideoRange, ColorSpace, ColorTransfer, ColorPrimaries
+        case AspectRatio, VideoRange, VideoRangeType, ColorSpace, ColorTransfer, ColorPrimaries
         case BitDepth, SampleRate, IsDefault, IsForced, IsExternal
         case type = "Type"
     }
