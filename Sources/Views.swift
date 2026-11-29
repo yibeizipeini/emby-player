@@ -876,6 +876,8 @@ struct DetailView: View {
                     } label: {
                         Label(playLabel(target), systemImage: "play.fill")
                             .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundColor(Color(UIColor.systemBackground))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
@@ -941,17 +943,18 @@ struct DetailView: View {
     }
 
     private func playLabel(_ target: EmbyItem) -> String {
-        var prefix = ""
+        // Keep the button short: remaining time already shows in the
+        // progress row under the button, so it is not repeated here.
+        var suffix = ""
         if isSeries {
             if let s = target.ParentIndexNumber, let e = target.IndexNumber {
-                prefix = "第\(s)季第\(e)集 · "
+                suffix = " · 第\(s)季第\(e)集"
             }
         }
         if target.resumeTicks > 0, let total = target.RunTimeTicks, total > target.resumeTicks {
-            let remainMinutes = max(1, Int((total - target.resumeTicks) / 10_000_000 / 60))
-            return "\(prefix)继续播放 · 还剩 \(remainMinutes) 分钟"
+            return "继续播放\(suffix)"
         }
-        return "\(prefix)播放"
+        return "播放\(suffix)"
     }
 
     // MARK: overview
@@ -1699,6 +1702,7 @@ struct SettingsView: View {
     @AppStorage("tmdb_api_key") private var tmdbKey = ""
     @State private var tmdbDraft = ""
     @State private var tmdbSaved = false
+    @State private var logFileURL: URL?
 
     var body: some View {
         ZStack {
@@ -1716,7 +1720,43 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.14")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.15")
+                    }
+                    .glassCard(cornerRadius: 14)
+
+                    sectionHeader("播放诊断")
+                    VStack(spacing: 0) {
+                        if let url = logFileURL {
+                            ShareLink(item: url) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "doc.text")
+                                        .frame(width: 22)
+                                        .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                    Text("导出播放日志")
+                                        .foregroundStyle(Color(UIColor.label))
+                                    Spacer()
+                                    Image(systemName: "square.and.arrow.up")
+                                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                                }
+                                .padding(14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button {
+                            PLog.clear()
+                            refreshLogFile()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "trash")
+                                    .frame(width: 22)
+                                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                Text("清空日志")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                            }
+                            .padding(14)
+                        }
+                        .buttonStyle(.plain)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -1739,10 +1779,17 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .onAppear { refreshLogFile() }
         .confirmationDialog("确定要退出登录吗？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { client.logout() }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private func refreshLogFile() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("emby-player-log.txt")
+        try? PLog.text().write(to: url, atomically: true, encoding: .utf8)
+        logFileURL = url
     }
 
     private func sectionHeader(_ text: String) -> some View {

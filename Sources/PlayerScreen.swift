@@ -14,6 +14,31 @@ final class PlaybackProgressBox {
     var stoppedReported = false
 }
 
+/// In-app playback diagnostic log: no computer needed. Records taps,
+/// control visibility, player state and track loads so a controls or
+/// subtitle failure can be diagnosed from evidence instead of guesses.
+/// Exported from Settings -> 播放诊断.
+enum PLog {
+    private static let key = "player_debug_log"
+
+    static func add(_ msg: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        var old = UserDefaults.standard.string(forKey: key) ?? ""
+        old += "[\(f.string(from: Date()))] \(msg)\n"
+        if old.count > 60_000 { old = String(old.suffix(60_000)) }
+        UserDefaults.standard.set(old, forKey: key)
+    }
+
+    static func text() -> String {
+        UserDefaults.standard.string(forKey: key) ?? ""
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
 struct PlayerScreen: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
@@ -76,12 +101,13 @@ struct PlayerScreen: View {
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
+                    PLog.add("播放器状态 \(state)")
                     if state == .readyToPlay {
                         reloadTracks()
                         reloadTracksSoon()
                     }
                 }
-                .onTapGesture { toggleControls() }
+                .onTapGesture { PLog.add("点击到达播放器层"); toggleControls() }
                 .ignoresSafeArea()
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
@@ -96,7 +122,7 @@ struct PlayerScreen: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .ignoresSafeArea()
-                    .onTapGesture { pokeControls() }
+                    .onTapGesture { PLog.add("点击到达透明唤出层"); pokeControls() }
             }
             if isBuffering && !isEnded {
                 ProgressView()
@@ -123,6 +149,7 @@ struct PlayerScreen: View {
             }
         }
         .onAppear {
+            PLog.add("进入播放页 item=\(item.Id) type=\(item.type ?? "-")")
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
@@ -454,6 +481,7 @@ struct PlayerScreen: View {
             ForEach(subtitleInfos, id: \.subtitleID) { info in
                 Button {
                     coordinator.subtitleModel.selectedSubtitleInfo = info
+                    PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
                     if let track = info as? MediaPlayerTrack {
                         coordinator.playerLayer?.player.select(track: track)
                     }
@@ -497,6 +525,7 @@ struct PlayerScreen: View {
     }
 
     private func togglePlay() {
+        PLog.add("按播放/暂停 isPlaying=\(isPlaying) isEnded=\(isEnded)")
         if isEnded {
             seek(to: 0)
             coordinator.playerLayer?.play()
@@ -513,23 +542,30 @@ struct PlayerScreen: View {
     }
 
     private func toggleControls() {
+        PLog.add("toggleControls showControls=\(showControls) isPlaying=\(isPlaying)")
         if showControls && isPlaying {
             withAnimation { showControls = false }
+            PLog.add("控件隐藏")
         } else {
             pokeControls()
         }
     }
 
     private func pokeControls() {
+        PLog.add("pokeControls 控件显示")
         withAnimation { showControls = true }
         controlsGeneration += 1
     }
 
     private func reloadTracks() {
-        guard let player = coordinator.playerLayer?.player else { return }
+        guard let player = coordinator.playerLayer?.player else {
+            PLog.add("轨道刷新跳过：player 为空")
+            return
+        }
         audioTracks = player.tracks(mediaType: .audio)
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
+        PLog.add("轨道刷新 音轨=\(audioTracks.count) 字幕轨=\(subtitleTracks.count) 字幕信息=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
     }
 
     private func reloadTracksSoon() {
