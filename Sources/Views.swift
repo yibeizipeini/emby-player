@@ -1056,28 +1056,14 @@ struct DetailView: View {
                     playItem = target
                 } label: {
                     Label(playLabel(target), systemImage: "play.fill")
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .foregroundColor(Color(UIColor.systemBackground))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background {
-                            // Watch progress lives inside the button: the
-                            // watched fraction of the button face is filled
-                            // red, the rest stays solid.
-                            ZStack(alignment: .leading) {
-                                Color(UIColor.label)
-                                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
-                                    GeometryReader { geo in
-                                        Rectangle()
-                                            .fill(Color.red.opacity(0.55))
-                                            .frame(width: geo.size.width * CGFloat(min(1, Double(target.resumeTicks) / Double(total))))
-                                    }
-                                }
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.vertical, 10)
+                        .background(Color(UIColor.label))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
                 favoriteButton
@@ -1097,8 +1083,8 @@ struct DetailView: View {
                     .font(.caption2)
                     .foregroundColor(Color(UIColor.label).opacity(0.75))
             }
-            .frame(width: 58, height: 48)
-            .glassCard(cornerRadius: 14)
+            .frame(width: 54, height: 41)
+            .glassCard(cornerRadius: 12)
         }
         .buttonStyle(.plain)
     }
@@ -1789,6 +1775,24 @@ struct EpisodeRow: View {
             }
             .frame(width: 128, height: 72)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .bottomTrailing) {
+                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.45))
+                        Circle()
+                            .stroke(Color.white.opacity(0.35), lineWidth: 2.5)
+                            .padding(2.5)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(pct) / 100)
+                            .stroke(Color.red, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .padding(2.5)
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 20, height: 20)
+                    .padding(5)
+                }
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline)
@@ -1798,19 +1802,9 @@ struct EpisodeRow: View {
                     if let t = episode.RunTimeTicks, t > 0 {
                         Text(formatDuration(t))
                     }
-                    if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
-                        Text("看到 \(Int(pct))%")
-                            .foregroundColor(.orange)
-                    }
                 }
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.62))
-                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color(UIColor.label).opacity(0.25)).frame(width: 110, height: 3)
-                        Capsule().fill(Color.red).frame(width: 110 * CGFloat(pct) / 100, height: 3)
-                    }
-                }
             }
             Spacer()
             if episode.UserData?.Played == true {
@@ -1858,14 +1852,22 @@ struct EpisodeCard: View {
                         .padding(6)
                 }
             }
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .bottomTrailing) {
                 if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.black.opacity(0.35)).frame(width: 192, height: 4)
-                        Capsule().fill(Color.red).frame(width: 192 * CGFloat(pct) / 100, height: 4)
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.45))
+                        Circle()
+                            .stroke(Color.white.opacity(0.35), lineWidth: 3)
+                            .padding(3)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(pct) / 100)
+                            .stroke(Color.red, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .padding(3)
+                            .rotationEffect(.degrees(-90))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 6)
+                    .frame(width: 24, height: 24)
+                    .padding(8)
                 }
             }
             Text(title)
@@ -1876,10 +1878,6 @@ struct EpisodeCard: View {
             HStack(spacing: 8) {
                 if let t = episode.RunTimeTicks, t > 0 {
                     Text(formatDuration(t))
-                }
-                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
-                    Text("看到 \(Int(pct))%")
-                        .foregroundColor(.orange)
                 }
             }
             .font(.caption)
@@ -2221,7 +2219,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.30")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.31")
                     }
                     .glassCard(cornerRadius: 14)
 

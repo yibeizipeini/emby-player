@@ -85,6 +85,8 @@ struct PlayerScreen: View {
     @State private var gestureLevelValue: CGFloat = 0
     @State private var mediaBadges: [String] = []
     @State private var episodes: [EmbyItem] = []
+    @State private var episodesSeriesId: String?
+    @State private var episodesError: String?
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
     @State private var rate: Float = 1.0
@@ -482,7 +484,7 @@ struct PlayerScreen: View {
             } label: {
                 Label("倍速 · \(rateText(Double(rate)))×", systemImage: "gauge.with.dots.needle.33percent")
             }
-            if currentItem.type == "Episode", currentItem.SeriesId != nil {
+            if currentItem.type == "Episode" || currentItem.SeriesId != nil {
                 Button {
                     openEpisodePicker()
                 } label: {
@@ -725,21 +727,8 @@ struct PlayerScreen: View {
                         }
                         settingsDivider
                         settingsRow("颜色") {
-                            ColorPicker("", selection: colorBinding($subColor), supportsOpacity: false)
+                            ColorPicker("", selection: subTextColorBinding, supportsOpacity: true)
                                 .labelsHidden()
-                        }
-                        settingsDivider
-                        settingsRow("透明度") {
-                            HStack(spacing: 8) {
-                                Slider(value: $subOpacity, in: 0.1...1.0)
-                                    .frame(width: 110)
-                                    .tint(.white)
-                                Text("\(Int((subOpacity * 100).rounded()))%")
-                                    .font(.caption).bold().monospacedDigit()
-                                    .foregroundColor(.white.opacity(0.75))
-                                    .frame(width: 38, alignment: .trailing)
-                                    .lineLimit(1)
-                            }
                         }
                         settingsDivider
                         settingsRow("描边") {
@@ -823,6 +812,27 @@ struct PlayerScreen: View {
         )
     }
 
+    // The subtitle TEXT colour picker carries the opacity too (his
+    // call: opacity belongs inside the colour picker, not as its own
+    // slider row). Alpha bridges into subOpacity so the renderer and
+    // the preview keep using the one value.
+    private var subTextColorBinding: Binding<Color> {
+        Binding(
+            get: { Color(hexString: subColor).opacity(subOpacity) },
+            set: { newColor in
+                let ui = UIColor(newColor)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    subColor = String(format: "#%02X%02X%02X",
+                                      Int((r * 255).rounded()),
+                                      Int((g * 255).rounded()),
+                                      Int((b * 255).rounded()))
+                    subOpacity = min(1.0, max(0.1, Double(a)))
+                }
+            }
+        )
+    }
+
     private func subtitleRow(title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
@@ -898,11 +908,34 @@ struct PlayerScreen: View {
     private func openEpisodePicker() {
         pokeControls()
         withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
-        if episodes.isEmpty, let sid = currentItem.SeriesId {
-            Task {
-                if let eps = try? await client.fetchEpisodes(seriesId: sid) {
-                    episodes = eps
+        PLog.add("打开选集 type=\(currentItem.type) seriesId=\(currentItem.SeriesId ?? "nil") 已有=\(episodes.count)")
+        loadEpisodesIfNeeded()
+    }
+
+    private func loadEpisodesIfNeeded() {
+        // A list loaded for a DIFFERENT series must not be reused.
+        if let sid = currentItem.SeriesId, episodesSeriesId == sid, !episodes.isEmpty { return }
+        episodesError = nil
+        Task {
+            do {
+                var sid = currentItem.SeriesId
+                if sid == nil {
+                    // The item payload sometimes lacks SeriesId (list
+                    // endpoints trim fields) - pull the full detail.
+                    sid = try await client.fetchItemDetail(id: currentItem.Id).SeriesId
                 }
+                guard let sid else {
+                    episodesError = "这集没有剧集信息"
+                    PLog.add("选集加载失败 无SeriesId")
+                    return
+                }
+                let eps = try await client.fetchEpisodes(seriesId: sid)
+                episodes = eps
+                episodesSeriesId = sid
+                PLog.add("选集加载完成 \(eps.count) 集")
+            } catch {
+                episodesError = "加载失败，点重试"
+                PLog.add("选集加载出错 \(error.localizedDescription)")
             }
         }
     }
@@ -943,10 +976,27 @@ struct PlayerScreen: View {
                     if episodes.isEmpty {
                         Spacer()
                         VStack(spacing: 10) {
-                            ProgressView().tint(.white)
-                            Text("加载剧集…")
-                                .font(.footnote)
-                                .foregroundColor(.white.opacity(0.6))
+                            if let episodesError {
+                                Text(episodesError)
+                                    .font(.footnote)
+                                    .foregroundColor(.white.opacity(0.6))
+                                Button {
+                                    loadEpisodesIfNeeded()
+                                } label: {
+                                    Text("重试")
+                                        .font(.subheadline).bold()
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 8)
+                                        .glassEffect(.regular.tint(.white.opacity(0.15)), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                ProgressView().tint(.white)
+                                Text("加载剧集…")
+                                    .font(.footnote)
+                                    .foregroundColor(.white.opacity(0.6))
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         Spacer()
