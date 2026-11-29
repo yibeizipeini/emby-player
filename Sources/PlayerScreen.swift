@@ -769,7 +769,6 @@ struct PlayerScreen: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 12)
                     }
-                    }
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
