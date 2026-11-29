@@ -1,0 +1,200 @@
+import Foundation
+
+struct AuthResult: Decodable {
+    let AccessToken: String
+    let User: EmbyUser
+}
+
+struct EmbyUser: Decodable {
+    let Id: String
+    let Name: String
+}
+
+struct ItemsResult: Decodable {
+    let Items: [EmbyItem]
+    let TotalRecordCount: Int?
+}
+
+struct EmbyItem: Decodable, Identifiable {
+    let Id: String
+    let Name: String
+    let Type: String
+    let Overview: String?
+    let RunTimeTicks: Int64?
+    let SeriesName: String?
+    let SeasonName: String?
+    let IndexNumber: Int?
+    let ParentIndexNumber: Int?
+    let ProductionYear: Int?
+    let ImageTags: [String: String]?
+    let UserData: ItemUserData?
+
+    struct ItemUserData: Decodable {
+        let PlaybackPositionTicks: Int64?
+        let Played: Bool?
+        let PlayedPercentage: Double?
+    }
+
+    var resumeTicks: Int64 {
+        UserData?.PlaybackPositionTicks ?? 0
+    }
+}
+
+@MainActor
+final class EmbyClient: ObservableObject {
+    @Published var server: String = UserDefaults.standard.string(forKey: "emby_server") ?? ""
+    @Published var token: String = UserDefaults.standard.string(forKey: "emby_token") ?? ""
+    @Published var userId: String = UserDefaults.standard.string(forKey: "emby_userid") ?? ""
+    @Published var username: String = UserDefaults.standard.string(forKey: "emby_username") ?? ""
+
+    /// API base actually in use (server + optional "/emby"), decided at login.
+    private(set) var base: String = UserDefaults.standard.string(forKey: "emby_base") ?? ""
+
+    var isLoggedIn: Bool { !token.isEmpty && !base.isEmpty }
+    let deviceId = "xiaolei-iphone-embyplayer"
+
+    private func authHeaderValue() -> String {
+        "MediaBrowser Client=\"EmbyPlayer\", Device=\"iPhone\", DeviceId=\"\(deviceId)\", Version=\"1.0.0\""
+    }
+
+    private func makeRequest(path: String, method: String = "GET", body: Data? = nil) -> URLRequest {
+        var req = URLRequest(url: URL(string: base + path)!)
+        req.httpMethod = method
+        req.setValue(authHeaderValue(), forHTTPHeaderField: "X-Emby-Authorization")
+        if !token.isEmpty {
+            req.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        }
+        if body != nil {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+        }
+        return req
+    }
+
+    // MARK: - Login
+
+    func login(server rawServer: String, username: String, password: String) async throws {
+        var srv = rawServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        while srv.hasSuffix("/") { srv.removeLast() }
+        if !srv.hasPrefix("http://") && !srv.hasPrefix("https://") {
+            srv = "http://" + srv
+        }
+        let candidates = [srv + "/emby", srv]
+        var lastError: Error?
+        for cand in candidates {
+            do {
+                let result = try await authenticate(base: cand, username: username, password: password)
+                self.server = srv
+                self.base = cand
+                self.token = result.AccessToken
+                self.userId = result.User.Id
+                self.username = result.User.Name
+                let d = UserDefaults.standard
+                d.set(srv, forKey: "emby_server")
+                d.set(cand, forKey: "emby_base")
+                d.set(result.AccessToken, forKey: "emby_token")
+                d.set(result.User.Id, forKey: "emby_userid")
+                d.set(result.User.Name, forKey: "emby_username")
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NSError(domain: "EmbyPlayer", code: -1,
+                                   userInfo: [NSLocalizedDescriptionKey: "登录失败"])
+    }
+
+    private func authenticate(base: String, username: String, password: String) async throws -> AuthResult {
+        var req = URLRequest(url: URL(string: base + "/Users/AuthenticateByName")!)
+        req.httpMethod = "POST"
+        req.setValue(authHeaderValue(), forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["Username": username, "Pw": password])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "服务器拒绝登录（账号或密码不对，或地址不对）"])
+        }
+        return try JSONDecoder().decode(AuthResult.self, from: data)
+    }
+
+    func logout() {
+        token = ""
+        userId = ""
+        base = ""
+        let d = UserDefaults.standard
+        d.removeObject(forKey: "emby_token")
+        d.removeObject(forKey: "emby_userid")
+        d.removeObject(forKey: "emby_base")
+    }
+
+    // MARK: - Library
+
+    func fetchViews() async throws -> [EmbyItem] {
+        let req = makeRequest(path: "/Users/\(userId)/Views")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    func fetchItems(parentId: String, types: String, recursive: Bool = false, search: String? = nil) async throws -> [EmbyItem] {
+        var path = "/Users/\(userId)/Items?ParentId=\(parentId)&IncludeItemTypes=\(types)&Recursive=\(recursive)&Fields=Overview&SortBy=SortName&SortOrder=Ascending&EnableUserData=true"
+        if recursive {
+            path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=\(types)&Fields=Overview&SortBy=SortName&SortOrder=Ascending&EnableUserData=true"
+        }
+        if let s = search, !s.isEmpty {
+            let enc = s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+            path += "&SearchTerm=\(enc)"
+        }
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    func fetchEpisodes(seriesId: String) async throws -> [EmbyItem] {
+        let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=Overview&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    // MARK: - URLs
+
+    func imageURL(_ item: EmbyItem, maxHeight: Int = 600) -> URL? {
+        guard item.ImageTags?["Primary"] != nil else { return nil }
+        return URL(string: "\(base)/Items/\(item.Id)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
+    }
+
+    /// Universal HLS stream: the server remuxes/transcodes to HLS so AVPlayer can play
+    /// any container (mkv included). StartTimeTicks resumes where the user left off.
+    func streamURL(_ item: EmbyItem) -> URL {
+        let start = item.resumeTicks
+        var s = "\(base)/Videos/\(item.Id)/master.m3u8"
+        s += "?UserId=\(userId)&DeviceId=\(deviceId)&api_key=\(token)"
+        s += "&VideoCodec=h264,hevc&AudioCodec=aac,mp3,ac3"
+        s += "&TranscodingContainer=ts&SegmentContainer=ts"
+        if start > 0 { s += "&StartTimeTicks=\(start)" }
+        return URL(string: s)!
+    }
+
+    // MARK: - Playback reporting
+
+    func reportPlaying(itemId: String) {
+        post(path: "/Sessions/Playing", json: ["ItemId": itemId])
+    }
+
+    func reportProgress(itemId: String, positionTicks: Int64, isPaused: Bool) {
+        post(path: "/Sessions/Playing/Progress",
+             json: ["ItemId": itemId, "PositionTicks": positionTicks, "IsPaused": isPaused, "CanSeek": true])
+    }
+
+    func reportStopped(itemId: String, positionTicks: Int64) {
+        post(path: "/Sessions/Playing/Stopped",
+             json: ["ItemId": itemId, "PositionTicks": positionTicks])
+    }
+
+    private func post(path: String, json: [String: Any]) {
+        guard let body = try? JSONSerialization.data(withJSONObject: json) else { return }
+        let req = makeRequest(path: path, method: "POST", body: body)
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+}
