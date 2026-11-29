@@ -1907,7 +1907,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.18")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.19")
                     }
                     .glassCard(cornerRadius: 14)
 

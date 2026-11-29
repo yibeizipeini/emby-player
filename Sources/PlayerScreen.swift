@@ -70,6 +70,16 @@ struct PlayerScreen: View {
     @State private var subtitleTracks: [MediaPlayerTrack] = []
     @State private var subtitleInfos: [any SubtitleInfo] = []
 
+    // Server-delivered subtitles (WebVTT from Emby, parsed and rendered by
+    // us): the deterministic path for text tracks. Image tracks (PGS & co)
+    // still go through KSPlayer's model, matched by file stream index.
+    @State private var subStreams: [EmbyMediaStream] = []
+    @State private var mediaSourceId = ""
+    @State private var selectedSubIndex: Int?
+    @State private var cues: [SubCue] = []
+    @State private var activeCue = ""
+    @State private var subLoading = false
+
     // Status pill state (network speed / clock / battery).
     @State private var now = Date()
     @State private var batteryLevel: Float = -1
@@ -119,6 +129,23 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            if !activeCue.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(activeCue)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .padding(.horizontal, 30)
+                }
+                .padding(.bottom, (showControls || !isPlaying) ? 106 : 28)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
             if !showControls {
                 // Tap-to-show lives on this plain SwiftUI layer above the
                 // player: it is never swapped out from under the gesture
@@ -147,6 +174,11 @@ struct PlayerScreen: View {
                 chrome
                     .transition(.opacity)
             }
+            if showEpisodes {
+                episodePanel
+                    .transition(.move(edge: .trailing))
+                    .zIndex(10)
+            }
         }
         .task(id: controlsGeneration) {
             // A newer poke cancels this task. A cancelled sleep must NOT
@@ -170,6 +202,7 @@ struct PlayerScreen: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
+            Task { await loadSubStreams() }
             systemVolume = AVAudioSession.sharedInstance().outputVolume
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
@@ -180,7 +213,6 @@ struct PlayerScreen: View {
             AppOrientation.set(.portrait, rotateTo: .portrait)
         }
         .sheet(isPresented: $showOverview) { overviewSheet }
-        .sheet(isPresented: $showEpisodes) { episodeSheet }
     }
 
     // MARK: - Liquid-glass chrome
@@ -497,33 +529,32 @@ struct PlayerScreen: View {
     private var subtitleMenu: some View {
         Menu {
             Button {
-                coordinator.subtitleModel.selectedSubtitleInfo = nil
+                clearSubtitle()
             } label: {
-                if coordinator.subtitleModel.selectedSubtitleInfo == nil {
+                if selectedSubIndex == nil {
                     Label("关闭", systemImage: "checkmark")
                 } else {
                     Text("关闭")
                 }
             }
-            ForEach(subtitleInfos, id: \.subtitleID) { info in
-                Button {
-                    coordinator.subtitleModel.selectedSubtitleInfo = info
-                    PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
-                    if let track = info as? MediaPlayerTrack {
-                        coordinator.playerLayer?.player.select(track: track)
-                    }
-                    reloadTracksSoon()
-                } label: {
-                    if coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID == info.subtitleID {
-                        Label(info.name, systemImage: "checkmark")
-                    } else {
-                        Text(info.name)
-                    }
-                }
+            if subLoading {
+                Button("字幕加载中…") {}
+                    .disabled(true)
             }
-            if subtitleInfos.isEmpty {
+            if subStreams.isEmpty && !subLoading {
                 Button("无可选字幕") {}
                     .disabled(true)
+            }
+            ForEach(Array(subStreams.enumerated()), id: \.offset) { _, stream in
+                Button {
+                    selectSubtitle(stream: stream)
+                } label: {
+                    if selectedSubIndex == stream.Index {
+                        Label(streamLabel(stream), systemImage: "checkmark")
+                    } else {
+                        Text(streamLabel(stream))
+                    }
+                }
             }
         } label: {
             Image(systemName: "captions.bubble")
@@ -532,6 +563,95 @@ struct PlayerScreen: View {
                 .frame(width: 34, height: 34)
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
         }
+    }
+
+    // MARK: - Server-delivered subtitles
+
+    private func streamLabel(_ s: EmbyMediaStream) -> String {
+        if let d = s.DisplayTitle, !d.isEmpty { return d }
+        var parts = [langName(s.Language)]
+        if s.IsForced == true { parts.append("强制") }
+        if s.IsExternal == true { parts.append("外挂") }
+        if s.IsDefault == true { parts.append("默认") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func langName(_ code: String?) -> String {
+        switch (code ?? "").lowercased() {
+        case "chi", "zho", "chs", "cht", "zh": return "中文"
+        case "eng", "en": return "英文"
+        case "jpn", "ja": return "日文"
+        case "kor", "ko": return "韩文"
+        case "": return "字幕"
+        default: return code ?? "字幕"
+        }
+    }
+
+    private func loadSubStreams() async {
+        selectedSubIndex = nil
+        cues = []
+        activeCue = ""
+        coordinator.subtitleModel.selectedSubtitleInfo = nil
+        guard let detail = try? await client.fetchItemDetail(id: currentItem.Id),
+              let src = detail.MediaSources?.first else {
+            subStreams = []
+            return
+        }
+        mediaSourceId = src.Id ?? currentItem.Id
+        subStreams = (src.MediaStreams ?? []).filter { $0.type == "Subtitle" }
+        PLog.add("服务器字幕流 共\(subStreams.count)条 [\(subStreams.map { "\($0.Index ?? -1):\($0.Codec ?? "?")" }.joined(separator: ","))]")
+        // Auto-pick: the default-flagged stream, else a Chinese one.
+        let auto = subStreams.first { $0.IsDefault == true }
+            ?? subStreams.first { ["chi", "zho", "chs", "cht", "zh"].contains(($0.Language ?? "").lowercased()) }
+        if let auto {
+            selectSubtitle(stream: auto)
+        }
+    }
+
+    private func selectSubtitle(stream: EmbyMediaStream) {
+        guard let idx = stream.Index else { return }
+        selectedSubIndex = idx
+        activeCue = ""
+        let codec = (stream.Codec ?? "").lowercased()
+        let isImage = codec.contains("pgs") || codec.contains("dvd_subtitle") || codec.contains("dvb_subtitle")
+        if isImage {
+            cues = []
+            if let info = coordinator.subtitleModel.subtitleInfos.first(where: { $0.subtitleID == String(idx) }) {
+                coordinator.subtitleModel.selectedSubtitleInfo = info
+                if let track = info as? MediaPlayerTrack {
+                    coordinator.playerLayer?.player.select(track: track)
+                }
+            }
+            PLog.add("选择字幕（图片轨走内核） \(streamLabel(stream))")
+            pokeControls()
+            return
+        }
+        coordinator.subtitleModel.selectedSubtitleInfo = nil
+        subLoading = true
+        PLog.add("选择字幕（文字轨服务器直供） \(streamLabel(stream))")
+        let itemId = currentItem.Id
+        let msid = mediaSourceId
+        Task {
+            let text = await client.subtitleVTT(itemId: itemId, mediaSourceId: msid, streamIndex: idx)
+            subLoading = false
+            if let text {
+                cues = parseVTT(text)
+                PLog.add("字幕直供加载完成 句数=\(cues.count)")
+            } else {
+                cues = []
+                PLog.add("字幕直供加载失败")
+            }
+        }
+        pokeControls()
+    }
+
+    private func clearSubtitle() {
+        selectedSubIndex = nil
+        cues = []
+        activeCue = ""
+        coordinator.subtitleModel.selectedSubtitleInfo = nil
+        PLog.add("关闭字幕")
+        pokeControls()
     }
 
     // MARK: - Episode picker
@@ -556,7 +676,7 @@ struct PlayerScreen: View {
 
     private func openEpisodePicker() {
         pokeControls()
-        showEpisodes = true
+        withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
         if episodes.isEmpty, let sid = currentItem.SeriesId {
             Task {
                 if let eps = try? await client.fetchEpisodes(seriesId: sid) {
@@ -573,36 +693,67 @@ struct PlayerScreen: View {
         }
     }
 
-    private var episodeSheet: some View {
-        NavigationStack {
-            Group {
-                if episodes.isEmpty {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("加载剧集…")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
+    private var episodePanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeEpisodePanel() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("选集")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            closeEpisodePanel()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(seasonGroups, id: \.season) { group in
-                            Section("第 \(group.season) 季") {
-                                ForEach(group.eps) { ep in
-                                    episodeRow(ep)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    if episodes.isEmpty {
+                        Spacer()
+                        VStack(spacing: 10) {
+                            ProgressView().tint(.white)
+                            Text("加载剧集…")
+                                .font(.footnote)
+                                .foregroundColor(.white.opacity(0.6))
+                        }
+                        .frame(maxWidth: .infinity)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(seasonGroups, id: \.season) { group in
+                                    Text("第 \(group.season) 季")
+                                        .font(.subheadline).bold()
+                                        .foregroundColor(.white.opacity(0.85))
+                                        .padding(.horizontal, 16)
+                                        .padding(.top, 14)
+                                        .padding(.bottom, 4)
+                                    ForEach(group.eps) { ep in
+                                        episodeRow(ep)
+                                        Divider()
+                                            .overlay(Color.white.opacity(0.10))
+                                            .padding(.leading, 16)
+                                    }
                                 }
                             }
+                            .padding(.bottom, 18)
                         }
                     }
-                    .listStyle(.insetGrouped)
                 }
-            }
-            .navigationTitle("选集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { showEpisodes = false }
-                }
+                .frame(width: min(max(geo.size.width * 0.44, 320), 500))
+                .frame(maxHeight: .infinity)
+                .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
             }
         }
     }
@@ -612,16 +763,23 @@ struct PlayerScreen: View {
         return Button {
             switchEpisode(ep)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
+                episodeThumb(ep)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(episodeRowTitle(ep))
                         .font(.subheadline).bold()
-                        .foregroundColor(.primary)
+                        .foregroundColor(.white)
                         .lineLimit(1)
                     Text(episodeRowSub(ep))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.55))
                         .lineLimit(1)
+                    if let ov = ep.Overview, !ov.isEmpty {
+                        Text(ov)
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.55))
+                            .lineLimit(2)
+                    }
                 }
                 Spacer()
                 if isCurrent {
@@ -637,9 +795,29 @@ struct PlayerScreen: View {
                         .foregroundColor(.green)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(isCurrent ? Color.white.opacity(0.10) : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func episodeThumb(_ ep: EmbyItem) -> some View {
+        AsyncImage(url: client.imageURL(ep, maxHeight: 160)) { phase in
+            switch phase {
+            case .success(let img):
+                img.resizable().scaledToFill()
+            default:
+                ZStack {
+                    Color.white.opacity(0.12)
+                    Image(systemName: "play.rectangle")
+                        .foregroundColor(.white.opacity(0.5))
+                }
+            }
+        }
+        .frame(width: 104, height: 58)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func episodeRowTitle(_ ep: EmbyItem) -> String {
@@ -662,8 +840,12 @@ struct PlayerScreen: View {
         return parts.joined(separator: " · ")
     }
 
+    private func closeEpisodePanel() {
+        withAnimation(.easeInOut(duration: 0.25)) { showEpisodes = false }
+    }
+
     private func switchEpisode(_ ep: EmbyItem) {
-        showEpisodes = false
+        closeEpisodePanel()
         guard ep.Id != currentItem.Id else { return }
         PLog.add("选集切换 \(currentItem.Id) -> \(ep.Id) \(ep.Name)")
         // Report the old episode's stop BEFORE currentItem changes:
@@ -682,6 +864,7 @@ struct PlayerScreen: View {
         sliderValue = 0
         currentItem = ep
         setupReporting()
+        Task { await loadSubStreams() }
         pokeControls()
     }
 
@@ -883,6 +1066,13 @@ struct PlayerScreen: View {
             if !isSeeking {
                 sliderValue = current
             }
+            if !cues.isEmpty {
+                let hit = cues.first { current >= $0.start && current <= $0.end }
+                let txt = hit?.text ?? ""
+                if txt != activeCue { activeCue = txt }
+            } else if !activeCue.isEmpty {
+                activeCue = ""
+            }
         }
         client.reportPlaying(itemId: currentItem.Id)
     }
@@ -892,7 +1082,7 @@ struct PlayerScreen: View {
             reloadTracks()
         }
         let sel = coordinator.subtitleModel.selectedSubtitleInfo
-        PLog.add("字幕状态 选中=\(sel?.name ?? "无") 当前句数=\(coordinator.subtitleModel.parts.count)")
+        PLog.add("字幕状态 直供选中=\(selectedSubIndex.map(String.init) ?? "无") 直供句数=\(cues.count) 当前句=\(activeCue.isEmpty ? "无" : "有") 内核选中=\(sel?.name ?? "无") 内核句数=\(coordinator.subtitleModel.parts.count)")
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
@@ -906,6 +1096,55 @@ struct PlayerScreen: View {
         let ticks = Int64(max(0, box.seconds) * 10_000_000)
         client.reportStopped(itemId: currentItem.Id, positionTicks: ticks)
     }
+}
+
+/// One parsed WebVTT cue for the server-delivered subtitle path.
+struct SubCue {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+func parseVTT(_ raw: String) -> [SubCue] {
+    var out: [SubCue] = []
+    let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+    for block in normalized.components(separatedBy: "\n\n") {
+        let lines = block.components(separatedBy: "\n")
+        guard let arrow = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
+        let times = lines[arrow].components(separatedBy: "-->")
+        guard times.count == 2, let s = vttTime(times[0]), let e = vttTime(times[1]) else { continue }
+        let text = lines[(arrow + 1)...]
+            .map { cleanVTTText($0) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        if !text.isEmpty {
+            out.append(SubCue(start: s, end: e, text: text))
+        }
+    }
+    return out.sorted { $0.start < $1.start }
+}
+
+private func vttTime(_ raw: String) -> Double? {
+    let token = raw.trimmingCharacters(in: .whitespaces).components(separatedBy: " ").first ?? ""
+    let nums = token.components(separatedBy: ":").compactMap { Double($0) }
+    if nums.count == 3 { return nums[0] * 3600 + nums[1] * 60 + nums[2] }
+    if nums.count == 2 { return nums[0] * 60 + nums[1] }
+    return nil
+}
+
+private func cleanVTTText(_ s: String) -> String {
+    var out = ""
+    var inTag = false
+    for ch in s {
+        if ch == "<" { inTag = true }
+        else if ch == ">" { inTag = false }
+        else if !inTag { out.append(ch) }
+    }
+    return out
+        .replacingOccurrences(of: "&amp;", with: "&")
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .trimmingCharacters(in: .whitespaces)
 }
 
 /// @StateObject needs an ObservableObject; this thin wrapper just holds the box.
