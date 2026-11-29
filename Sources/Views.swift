@@ -2221,7 +2221,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.27")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.28")
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2404,9 +2404,6 @@ struct SettingsView: View {
             .padding(.vertical, 9)
             .background(Color(UIColor.label).opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            Text("演员表由 App 自己去 TMDB 查（Emby 服务器没有演员数据）。密钥免费：themoviedb.org 注册后，头像 → 设置 → API 里创建。")
-                .font(.caption2)
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
             HStack(spacing: 14) {
                 if tmdbTesting {
                     Text("验证中…")

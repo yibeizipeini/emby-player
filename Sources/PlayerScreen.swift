@@ -66,6 +66,7 @@ struct PlayerScreen: View {
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
     @AppStorage("sub_bold") private var subBold: Bool = true
     @AppStorage("sub_color") private var subColor: String = "#FFFFFF"
+    @AppStorage("sub_opacity") private var subOpacity: Double = 1.0
     @AppStorage("sub_outline") private var subOutline: Bool = true
     @AppStorage("sub_outline_color") private var subOutlineColor: String = "#000000"
     @AppStorage("sub_shadow") private var subShadow: Bool = true
@@ -150,9 +151,18 @@ struct PlayerScreen: View {
                         reloadTracksSoon()
                     }
                 }
+                .ignoresSafeArea()
+            // Gesture surface: a clear layer above the player that owns
+            // taps and drags. Attached to the player view itself, the
+            // gestures never fired on device (v2.27) - the player's
+            // internal UIKit view swallows drags and breaks the tap
+            // composition. Chrome and panels sit above this surface,
+            // so their own controls keep priority.
+            Color.clear
+                .contentShape(Rectangle())
                 .modifier(PlayerTapGestures(
                     doubleTapEnabled: gestureDoubleTap,
-                    onSingle: { PLog.add("点击到达播放器层"); toggleControls() },
+                    onSingle: { PLog.add("点击到达手势层"); toggleControls() },
                     onDouble: { loc in doubleTapSeek(location: loc) }
                 ))
                 .gesture(playerDragGesture)
@@ -688,7 +698,7 @@ struct PlayerScreen: View {
                                 .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.black.opacity(0.4)], startPoint: .top, endPoint: .bottom))
                             Text("字幕预览效果")
                                 .font(.system(size: CGFloat(subFontSize), weight: subBold ? .bold : .regular))
-                                .foregroundColor(Color(hexString: subColor))
+                                .foregroundColor(Color(hexString: subColor).opacity(subOpacity))
                                 .modifier(SubtitleTextStyle(
                                     outlineOn: subOutline,
                                     outlineColor: Color(hexString: subOutlineColor),
@@ -719,6 +729,19 @@ struct PlayerScreen: View {
                         settingsRow("颜色") {
                             ColorPicker("", selection: colorBinding($subColor), supportsOpacity: false)
                                 .labelsHidden()
+                        }
+                        settingsDivider
+                        settingsRow("透明度") {
+                            HStack(spacing: 8) {
+                                Slider(value: $subOpacity, in: 0.1...1.0)
+                                    .frame(width: 110)
+                                    .tint(.white)
+                                Text("\(Int((subOpacity * 100).rounded()))%")
+                                    .font(.caption).bold().monospacedDigit()
+                                    .foregroundColor(.white.opacity(0.75))
+                                    .frame(width: 38, alignment: .trailing)
+                                    .lineLimit(1)
+                            }
                         }
                         settingsDivider
                         settingsRow("描边") {
@@ -1158,6 +1181,7 @@ struct PlayerScreen: View {
     private func doubleTapSeek(location: CGPoint) {
         let w = max(UIScreen.main.bounds.width, 1)
         let delta: Double = location.x > w / 2 ? 15 : -15
+        PLog.add("手势：双击\(delta > 0 ? "快进" : "快退")")
         let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
         seek(to: target)
         gestureSeekTarget = target
@@ -1178,8 +1202,10 @@ struct PlayerScreen: View {
                     if abs(dx) > abs(dy), gestureSwipeSeek {
                         dragKind = 1
                         dragStartTime = sliderValue
+                        PLog.add("手势：横滑快进快退")
                     } else if abs(dy) > abs(dx), gestureSideAdjust {
                         dragKind = 2
+                        PLog.add("手势：侧滑调节")
                         dragIsBrightness = v.startLocation.x < w / 2
                         dragStartLevel = dragIsBrightness
                             ? UIScreen.main.brightness
@@ -1550,12 +1576,13 @@ struct SubtitleOverlay: View {
     @AppStorage("sub_font_size") private var fontSize: Double = 16
     @AppStorage("sub_bold") private var fontBold: Bool = true
     @AppStorage("sub_color") private var colorName: String = "#FFFFFF"
+    @AppStorage("sub_opacity") private var fontOpacity: Double = 1.0
     @AppStorage("sub_outline") private var outlineOn: Bool = true
     @AppStorage("sub_outline_color") private var outlineColorHex: String = "#000000"
     @AppStorage("sub_shadow") private var shadowOn: Bool = true
     @AppStorage("sub_shadow_color") private var shadowColorHex: String = "#000000"
 
-    private var textColor: Color { Color(hexString: colorName) }
+    private var textColor: Color { Color(hexString: colorName).opacity(fontOpacity) }
 
     var body: some View {
         VStack {
