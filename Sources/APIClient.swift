@@ -15,6 +15,16 @@ struct ItemsResult: Decodable {
     let TotalRecordCount: Int?
 }
 
+struct EmbyPerson: Decodable, Identifiable {
+    let Id: String?
+    let Name: String?
+    let Role: String?
+    let Type: String?
+    let PrimaryImageTag: String?
+
+    var id: String { Id ?? Name ?? "" }
+}
+
 struct EmbyItem: Decodable, Identifiable {
     let Id: String
     let Name: String
@@ -25,6 +35,8 @@ struct EmbyItem: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
+        case People, Genres, CommunityRating, DateCreated, BackdropImageTags
+        case Width, Height
         case type = "Type"
     }
     let Overview: String?
@@ -36,6 +48,13 @@ struct EmbyItem: Decodable, Identifiable {
     let ProductionYear: Int?
     let ImageTags: [String: String]?
     let UserData: ItemUserData?
+    let People: [EmbyPerson]?
+    let Genres: [String]?
+    let CommunityRating: Double?
+    let DateCreated: String?
+    let BackdropImageTags: [String]?
+    let Width: Int?
+    let Height: Int?
 
     struct ItemUserData: Decodable {
         let PlaybackPositionTicks: Int64?
@@ -165,11 +184,55 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
+    /// Full single-item detail: People (cast), Genres, rating, backdrop tags.
+    func fetchItemDetail(id: String) async throws -> EmbyItem {
+        let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(EmbyItem.self, from: data)
+    }
+
+    // MARK: - Home rows
+
+    func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&Fields=Overview&EnableUserData=true&Recursive=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    func fetchLatest(types: String, limit: Int = 20) async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=\(types)&SortBy=DateCreated&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    func fetchTopRated(limit: Int = 20) async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=CommunityRating&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
     // MARK: - URLs
 
     func imageURL(_ item: EmbyItem, maxHeight: Int = 600) -> URL? {
         guard item.ImageTags?["Primary"] != nil else { return nil }
         return URL(string: "\(base)/Items/\(item.Id)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
+    }
+
+    /// Wide banner image: the item's Backdrop when it has one, else its Primary.
+    func backdropURL(_ item: EmbyItem, maxWidth: Int = 1280) -> URL? {
+        if let tags = item.BackdropImageTags, !tags.isEmpty {
+            return URL(string: "\(base)/Items/\(item.Id)/Images/Backdrop?maxWidth=\(maxWidth)&api_key=\(token)")
+        }
+        return imageURL(item, maxHeight: 800)
+    }
+
+    func personImageURL(_ person: EmbyPerson, maxHeight: Int = 200) -> URL? {
+        guard let pid = person.Id, person.PrimaryImageTag != nil else { return nil }
+        return URL(string: "\(base)/Items/\(pid)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
     }
 
     /// Direct-play URL: the server streams the original file untouched (Static=true)
