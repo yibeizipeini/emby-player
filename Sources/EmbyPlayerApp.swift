@@ -17,9 +17,30 @@ struct RootView: View {
 
     var body: some View {
         if client.isLoggedIn {
-            HomeView()
+            MainTabView()
         } else {
             LoginView()
+        }
+    }
+}
+
+struct MainTabView: View {
+    var body: some View {
+        TabView {
+            HomeView()
+                .tabItem { Label("首頁", systemImage: "house.fill") }
+            NavigationStack {
+                LibrariesView()
+            }
+            .tabItem { Label("資源庫", systemImage: "rectangle.stack.fill") }
+            NavigationStack {
+                SearchView()
+            }
+            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            NavigationStack {
+                SettingsView()
+            }
+            .tabItem { Label("設置", systemImage: "gearshape.fill") }
         }
     }
 }

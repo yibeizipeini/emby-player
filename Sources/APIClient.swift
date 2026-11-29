@@ -41,6 +41,7 @@ struct EmbyItem: Decodable, Identifiable {
         case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
         case People, Genres, CommunityRating, DateCreated, BackdropImageTags
+        case CollectionType
         case Width, Height
         case type = "Type"
     }
@@ -55,6 +56,7 @@ struct EmbyItem: Decodable, Identifiable {
     let UserData: ItemUserData?
     let People: [EmbyPerson]?
     let Genres: [String]?
+    let CollectionType: String?
     let CommunityRating: Double?
     let DateCreated: String?
     let BackdropImageTags: [String]?
@@ -197,6 +199,24 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(EmbyItem.self, from: data)
     }
 
+    /// People-only fetch with its own tolerant decode, so a bad field
+    /// elsewhere in the full item payload cannot take the cast row down.
+    func fetchPeople(id: String) async -> [EmbyPerson] {
+        struct PeopleWrap: Decodable { let People: [EmbyPerson]? }
+        let paths = [
+            "/Users/\(userId)/Items/\(id)?Fields=People&EnableUserData=true",
+            "/Users/\(userId)/Items/\(id)"
+        ]
+        for path in paths {
+            if let (data, _) = try? await URLSession.shared.data(for: makeRequest(path: path)),
+               let wrap = try? JSONDecoder().decode(PeopleWrap.self, from: data),
+               let people = wrap.People, !people.isEmpty {
+                return people
+            }
+        }
+        return []
+    }
+
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
@@ -228,7 +248,7 @@ final class EmbyClient: ObservableObject {
     }
 
     /// Wide banner image: the item's Backdrop when it has one, else its Primary.
-    func backdropURL(_ item: EmbyItem, maxWidth: Int = 1280) -> URL? {
+    func backdropURL(_ item: EmbyItem, maxWidth: Int = 1920) -> URL? {
         if let tags = item.BackdropImageTags, !tags.isEmpty {
             return URL(string: "\(base)/Items/\(item.Id)/Images/Backdrop?maxWidth=\(maxWidth)&api_key=\(token)")
         }

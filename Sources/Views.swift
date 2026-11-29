@@ -530,6 +530,8 @@ struct DetailView: View {
     let item: EmbyItem
     @State private var detail: EmbyItem?
     @State private var episodes: [EmbyItem] = []
+    @State private var people: [EmbyPerson] = []
+    @State private var selectedSeason: Int?
     @State private var overviewExpanded = false
     @State private var playItem: EmbyItem?
 
@@ -539,21 +541,24 @@ struct DetailView: View {
     var body: some View {
         ZStack {
             AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    VStack(alignment: .leading, spacing: 18) {
-                        titleBlock
-                        playBlock
-                        overviewBlock
-                        castBlock
-                        if isSeries {
-                            episodesBlock
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        VStack(alignment: .leading, spacing: 18) {
+                            titleBlock
+                            playBlock
+                            overviewBlock
+                            castBlock
+                            if isSeries {
+                                episodesBlock
+                            }
                         }
+                        .padding(.horizontal)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
                     }
-                    .padding(.horizontal)
-                    .padding(.top, 16)
-                    .padding(.bottom, 28)
+                    .frame(width: geo.size.width)
                 }
             }
         }
@@ -587,14 +592,14 @@ struct DetailView: View {
             .padding(.horizontal)
             .padding(.bottom, 12)
         }
-        .frame(height: 250)
+        .frame(height: 300)
         .frame(maxWidth: .infinity)
         .clipped()
     }
 
     private var backdropImage: some View {
         Group {
-            if let url = client.backdropURL(current) {
+            if let url = client.backdropURL(current, maxWidth: 1920) {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()
@@ -606,14 +611,14 @@ struct DetailView: View {
                 Color.white.opacity(0.08)
             }
         }
-        .frame(height: 250)
+        .frame(height: 300)
         .frame(maxWidth: .infinity)
         .clipped()
     }
 
     private var posterThumb: some View {
         Group {
-            if let url = client.imageURL(current, maxHeight: 400) {
+            if let url = client.imageURL(current, maxHeight: 600) {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()
@@ -626,7 +631,7 @@ struct DetailView: View {
                     .overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.6)))
             }
         }
-        .frame(width: 92, height: 138)
+        .frame(width: 104, height: 156)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.55), radius: 10, x: 0, y: 5)
     }
@@ -774,12 +779,29 @@ struct DetailView: View {
 
     // MARK: cast
 
+    private var orderedCast: [EmbyPerson] {
+        let src = people.isEmpty ? (current.People ?? []) : people
+        func rank(_ t: String?) -> Int {
+            switch t {
+            case "Director": return 0
+            case "Actor": return 1
+            case "GuestStar": return 2
+            case "Writer": return 3
+            default: return 4
+            }
+        }
+        return src.enumerated()
+            .sorted { a, b in
+                let ra = rank(a.element.type)
+                let rb = rank(b.element.type)
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }
+            .map { $0.element }
+    }
+
     @ViewBuilder
     private var castBlock: some View {
-        let people = current.People ?? []
-        let directors = people.filter { $0.type == "Director" }
-        let actors = people.filter { $0.type == "Actor" }
-        let cast = directors + actors
+        let cast = orderedCast
         if !cast.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("演职人员")
@@ -798,6 +820,15 @@ struct DetailView: View {
 
     // MARK: episodes (series only)
 
+    private var seasonNumbers: [Int] {
+        Array(Set(episodes.compactMap { $0.ParentIndexNumber })).sorted()
+    }
+
+    private var shownEpisodes: [EmbyItem] {
+        guard let s = selectedSeason else { return episodes }
+        return episodes.filter { $0.ParentIndexNumber == s }
+    }
+
     @ViewBuilder
     private var episodesBlock: some View {
         if !episodes.isEmpty {
@@ -805,14 +836,36 @@ struct DetailView: View {
                 Text("剧集")
                     .font(.headline)
                     .foregroundStyle(.white)
-                VStack(spacing: 10) {
-                    ForEach(episodes) { ep in
-                        NavigationLink {
-                            DetailView(item: ep)
-                        } label: {
-                            EpisodeRow(episode: ep)
+                if seasonNumbers.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(seasonNumbers, id: \.self) { s in
+                                Button {
+                                    selectedSeason = s
+                                } label: {
+                                    Text("第\(s)季")
+                                        .font(.subheadline).bold()
+                                        .foregroundStyle(selectedSeason == s ? .black : .white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(selectedSeason == s ? Color.white : Color.white.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(shownEpisodes) { ep in
+                            NavigationLink {
+                                DetailView(item: ep)
+                            } label: {
+                                EpisodeCard(episode: ep)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -823,8 +876,20 @@ struct DetailView: View {
         if let d = try? await client.fetchItemDetail(id: item.Id) {
             detail = d
         }
+        if let p = current.People, !p.isEmpty {
+            people = p
+        } else {
+            people = await client.fetchPeople(id: item.Id)
+        }
         if item.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: item.Id)) ?? []
+            if selectedSeason == nil {
+                if let r = episodes.first(where: { $0.resumeTicks > 0 }), let s = r.ParentIndexNumber {
+                    selectedSeason = s
+                } else {
+                    selectedSeason = seasonNumbers.first
+                }
+            }
         }
     }
 }
@@ -857,7 +922,7 @@ struct PersonCell: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(width: 74)
-            Text(person.type == "Director" ? "导演" : (person.Role ?? ""))
+            Text(person.type == "Director" ? "导演" : (person.type == "GuestStar" ? "客串" : (person.Role ?? person.type ?? "")))
                 .font(.caption2)
                 .foregroundColor(.white.opacity(0.6))
                 .lineLimit(1)
@@ -940,6 +1005,71 @@ struct EpisodeRow: View {
     }
 }
 
+struct EpisodeCard: View {
+    @EnvironmentObject var client: EmbyClient
+    let episode: EmbyItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Group {
+                if let url = client.imageURL(episode, maxHeight: 300) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().scaledToFill()
+                        default:
+                            Color.white.opacity(0.12)
+                        }
+                    }
+                } else {
+                    Color.white.opacity(0.12)
+                        .overlay(Image(systemName: "play.rectangle").foregroundColor(.white.opacity(0.6)))
+                }
+            }
+            .frame(width: 208, height: 117)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .topTrailing) {
+                if episode.UserData?.Played == true {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .padding(6)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.3)).frame(height: 3)
+                        Rectangle().fill(Color.red).frame(width: 208 * CGFloat(pct) / 100, height: 3)
+                    }
+                }
+            }
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .frame(width: 208, alignment: .leading)
+            HStack(spacing: 8) {
+                if let t = episode.RunTimeTicks, t > 0 {
+                    Text(formatDuration(t))
+                }
+                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    Text("看到 \(Int(pct))%")
+                        .foregroundColor(.orange)
+                }
+            }
+            .font(.caption)
+            .foregroundColor(.white.opacity(0.62))
+        }
+    }
+
+    private var title: String {
+        if let s = episode.ParentIndexNumber, let e = episode.IndexNumber {
+            return "第\(s)季 第\(e)集 · \(episode.Name)"
+        }
+        return episode.Name
+    }
+}
+
 // MARK: - Search
 
 struct SearchView: View {
@@ -983,5 +1113,123 @@ struct SearchView: View {
             results = []
         }
         busy = false
+    }
+}
+
+// MARK: - Libraries (tab)
+
+struct LibrariesView: View {
+    @EnvironmentObject var client: EmbyClient
+    @State private var views: [EmbyItem] = []
+    @State private var errorText = ""
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 12) {
+                    if !errorText.isEmpty {
+                        Text(errorText)
+                            .foregroundColor(.red)
+                            .font(.footnote)
+                    }
+                    ForEach(views) { v in
+                        NavigationLink {
+                            LibraryView(folder: v)
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: icon(for: v))
+                                    .font(.title3)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 30)
+                                Text(v.Name)
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundColor(.white.opacity(0.5))
+                            }
+                            .padding(14)
+                            .glassCard(cornerRadius: 14)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("資源庫")
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func icon(for v: EmbyItem) -> String {
+        switch v.CollectionType {
+        case "movies": return "film"
+        case "tvshows": return "tv"
+        case "music": return "music.note"
+        default: return "folder"
+        }
+    }
+
+    private func load() async {
+        do {
+            views = try await client.fetchViews()
+            errorText = ""
+        } catch {
+            errorText = "載入失敗：\(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Settings (tab)
+
+struct SettingsView: View {
+    @EnvironmentObject var client: EmbyClient
+    @State private var confirmLogout = false
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 12) {
+                    settingRow(title: "伺服器", value: client.server)
+                    settingRow(title: "帳號", value: client.username)
+                    settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
+                    settingRow(title: "版本", value: "2.1")
+                    Button {
+                        confirmLogout = true
+                    } label: {
+                        Text("登出")
+                            .font(.headline)
+                            .foregroundColor(.red)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                    }
+                    .glassCard(cornerRadius: 14)
+                    .padding(.top, 8)
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("設置")
+        .confirmationDialog("確定要登出嗎？", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("登出", role: .destructive) { client.logout() }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func settingRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundColor(.white.opacity(0.65))
+            Spacer()
+            Text(value)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 14)
     }
 }
