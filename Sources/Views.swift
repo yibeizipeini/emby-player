@@ -1404,7 +1404,7 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.8")
+                    settingRow(title: "版本", value: "2.9")
                     tmdbRow
                     Button {
                         confirmLogout = true
