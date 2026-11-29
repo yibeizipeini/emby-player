@@ -79,19 +79,16 @@ struct PlayerScreen: View {
                     if state == .readyToPlay { reloadTracks() }
                 }
                 .ignoresSafeArea()
+                // Same recipe as KSPlayer's official SwiftUI player:
+                // the tap gesture hangs on the player view itself, so
+                // its host is the player's own container. KSPlayer can
+                // swap rendering views inside that container all it
+                // wants; the gesture still receives every tap.
+                .onTapGesture { toggleControls() }
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
-            // Tap anywhere on the video to show/hide the chrome. This
-            // lives at the SwiftUI level on purpose: KSPlayer swaps its
-            // rendering view as the stream settles (videoOutput is
-            // recreated), which kept orphaning the UIKit recognizer
-            // installed on the old view.
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { toggleControls() }
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
