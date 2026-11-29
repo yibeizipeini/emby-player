@@ -615,7 +615,8 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
                                 .background(Color.white.opacity(0.14), in: Circle())
-                                .contentShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -684,7 +685,8 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
                                 .background(Color.white.opacity(0.14), in: Circle())
-                                .contentShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -790,10 +792,11 @@ struct PlayerScreen: View {
             Text(label)
                 .font(.caption).bold()
                 .foregroundColor(subFontSize == size ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
                 .background(subFontSize == size ? Color.white : Color.white.opacity(0.14))
                 .clipShape(Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -968,7 +971,8 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
                                 .background(Color.white.opacity(0.14), in: Circle())
-                                .contentShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1024,7 +1028,7 @@ struct PlayerScreen: View {
                         }
                     }
                 }
-                .frame(width: min(max(geo.size.width * 0.44, 320), 500))
+                .frame(width: geo.size.width < 600 ? geo.size.width * 0.94 : min(max(geo.size.width * 0.56, 420), 620))
                 .frame(maxHeight: .infinity)
                 .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
@@ -1044,6 +1048,7 @@ struct PlayerScreen: View {
                         .font(.subheadline).bold()
                         .foregroundColor(.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.55)
                     Text(episodeRowSub(ep))
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.55))

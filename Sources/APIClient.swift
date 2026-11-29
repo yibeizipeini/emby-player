@@ -144,6 +144,17 @@ struct EmbyMediaSource: Decodable, Hashable {
     let MediaStreams: [EmbyMediaStream]?
 }
 
+/// One saved Emby server login, kept so the resource tab can hold
+/// several servers and switch between them without a password.
+struct SavedServer: Codable, Identifiable, Equatable {
+    var id: String
+    var server: String
+    var base: String
+    var username: String
+    var userId: String
+    var token: String
+}
+
 @MainActor
 final class EmbyClient: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "emby_server") ?? ""
@@ -153,6 +164,73 @@ final class EmbyClient: ObservableObject {
 
     /// API base actually in use (server + optional "/emby"), decided at login.
     private(set) var base: String = UserDefaults.standard.string(forKey: "emby_base") ?? ""
+
+    @Published var savedServers: [SavedServer] = []
+
+    init() {
+        var list = Self.loadServerList()
+        if list.isEmpty, isLoggedIn {
+            list = [SavedServer(id: base + "|" + userId, server: server, base: base,
+                                username: username, userId: userId, token: token)]
+            Self.storeServerList(list)
+        }
+        savedServers = list
+    }
+
+    private static func loadServerList() -> [SavedServer] {
+        guard let data = UserDefaults.standard.data(forKey: "emby_servers"),
+              let list = try? JSONDecoder().decode([SavedServer].self, from: data) else { return [] }
+        return list
+    }
+
+    private static func storeServerList(_ list: [SavedServer]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: "emby_servers")
+        }
+    }
+
+    private func upsertCurrentServer() {
+        let entry = SavedServer(id: base + "|" + userId, server: server, base: base,
+                                username: username, userId: userId, token: token)
+        var list = savedServers
+        if let i = list.firstIndex(where: { $0.id == entry.id }) {
+            list[i] = entry
+        } else {
+            list.append(entry)
+        }
+        savedServers = list
+        Self.storeServerList(list)
+    }
+
+    var activeServerId: String { base + "|" + userId }
+
+    func switchServer(_ s: SavedServer) {
+        server = s.server
+        base = s.base
+        token = s.token
+        userId = s.userId
+        username = s.username
+        let d = UserDefaults.standard
+        d.set(s.server, forKey: "emby_server")
+        d.set(s.base, forKey: "emby_base")
+        d.set(s.token, forKey: "emby_token")
+        d.set(s.userId, forKey: "emby_userid")
+        d.set(s.username, forKey: "emby_username")
+    }
+
+    func removeServer(_ s: SavedServer) {
+        let wasActive = s.id == activeServerId
+        var list = savedServers.filter { $0.id != s.id }
+        savedServers = list
+        Self.storeServerList(list)
+        if wasActive {
+            if let next = list.first {
+                switchServer(next)
+            } else {
+                logout()
+            }
+        }
+    }
 
     var isLoggedIn: Bool { !token.isEmpty && !base.isEmpty }
     let deviceId = "xiaolei-iphone-embyplayer"
@@ -199,6 +277,7 @@ final class EmbyClient: ObservableObject {
                 d.set(result.AccessToken, forKey: "emby_token")
                 d.set(result.User.Id, forKey: "emby_userid")
                 d.set(result.User.Name, forKey: "emby_username")
+                upsertCurrentServer()
                 return
             } catch {
                 lastError = error

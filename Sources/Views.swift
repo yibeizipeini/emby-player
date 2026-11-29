@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AVKit
+import CoreImage
 
 /// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
 func formatDuration(_ ticks: Int64) -> String {
@@ -704,11 +705,50 @@ struct SeriesView: View {
     }
 }
 
+/// RGB triple used as the detail page's ambient colour state
+/// (Equatable so the background can animate to it).
+struct AmbientRGB: Equatable {
+    var r: Double
+    var g: Double
+    var b: Double
+
+    /// Average colour of image data via CIAreaAverage, with a
+    /// saturation lift so muddy posters still give a lively tint.
+    static func average(of data: Data) -> AmbientRGB? {
+        guard let ci = CIImage(data: data) else { return nil }
+        let filter = CIFilter(name: "CIAreaAverage", parameters: [
+            kCIInputImageKey: ci,
+            kCIInputExtentKey: CIVector(cgRect: ci.extent)
+        ])
+        guard let out = filter?.outputImage else { return nil }
+        var px = [UInt8](repeating: 0, count: 4)
+        CIContext().render(out, toBitmap: &px, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let ui = UIColor(red: CGFloat(px[0]) / 255, green: CGFloat(px[1]) / 255,
+                         blue: CGFloat(px[2]) / 255, alpha: 1)
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+        ui.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        let lifted = UIColor(hue: h, saturation: min(s * 1.35, 1), brightness: v, alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        lifted.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return AmbientRGB(r: Double(r), g: Double(g), b: Double(b))
+    }
+
+    func blended(towardWhite: Bool, ratio: Double) -> Color {
+        let t = towardWhite ? 1.0 : 0.0
+        return Color(red: t + (r - t) * ratio,
+                     green: t + (g - t) * ratio,
+                     blue: t + (b - t) * ratio)
+    }
+}
+
 // MARK: - Detail (movie / series / episode, redesigned)
 
 struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     let item: EmbyItem
     @State private var detail: EmbyItem?
     @State private var rootItem: EmbyItem?
@@ -724,6 +764,7 @@ struct DetailView: View {
     @State private var tmdbTrailers: [(name: String, url: String)] = []
     @State private var stills: [URL] = []
     @State private var isPlayed = false
+    @State private var ambient: AmbientRGB?
     @State private var stillViewer: StillViewerTarget?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
@@ -731,12 +772,10 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
+            detailBackground
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     posterHeader
-                        .padding(.horizontal, 10)
-                        .padding(.top, 8)
                     VStack(alignment: .leading, spacing: 22) {
                         playBlock
                         overviewBlock
@@ -788,6 +827,33 @@ struct DetailView: View {
     // image size (1920 wide) has no way to push the bottom row off-screen,
     // which is what three rounds of GeometryReader/ZStack framing failed
     // to prevent.
+    // MARK: ambient background (poster colour, not plain white/black)
+
+    private var detailBackground: some View {
+        ZStack {
+            Color(UIColor.systemBackground)
+            if let ambient {
+                let light = colorScheme == .light
+                LinearGradient(
+                    colors: [
+                        ambient.blended(towardWhite: light, ratio: light ? 0.34 : 0.46),
+                        ambient.blended(towardWhite: light, ratio: light ? 0.16 : 0.22)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.6), value: ambient)
+    }
+
+    private func loadAmbient(for item: EmbyItem) async {
+        guard let url = client.imageURL(item, maxHeight: 200),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let avg = AmbientRGB.average(of: data) else { return }
+        ambient = avg
+    }
+
     // MARK: poster header (reference layout: poster card, centred
     // logo + meta line, action row below in playBlock)
 
@@ -810,7 +876,6 @@ struct DetailView: View {
                 }
             }
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 28))
             TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true, onPageBackground: true)
             if !metaLine.isEmpty {
                 Text(metaLine)
@@ -1508,6 +1573,7 @@ struct DetailView: View {
         // at all); the app looks the credits up on TMDB itself.
         people = await TMDBClient.shared.fetchPeople(for: base)
         logoURL = client.logoURL(base)
+        Task { await loadAmbient(for: base) }
         if logoURL == nil {
             logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
         }
@@ -1911,6 +1977,8 @@ struct AccountView: View {
     @State private var countsError: String?
     @State private var savedTip = false
     @State private var showEdit = false
+    @State private var showAdd = false
+    @State private var pendingDelete: SavedServer?
     @AppStorage("emby_note") private var note = ""
 
     var body: some View {
@@ -1920,6 +1988,7 @@ struct AccountView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     statsCard
                     accountCard
+                    serversCard
                     if savedTip {
                         Text("已保存，登录信息已更新")
                             .font(.footnote)
@@ -1937,6 +2006,97 @@ struct AccountView: View {
                 Task { await loadCounts() }
             }
         }
+        .sheet(isPresented: $showAdd) {
+            AccountEditView(adding: true) {
+                savedTip = true
+                Task { await loadCounts() }
+            }
+        }
+        .confirmationDialog("删除这个服务器？", isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let s = pendingDelete {
+                    client.removeServer(s)
+                    Task { await loadCounts() }
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("只删本机保存的登录信息，不影响服务器本身。删掉正在用的服务器会自动切换到列表里的下一个。")
+        }
+    }
+
+    private var serversCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "server.rack")
+                    .font(.title3)
+                Text("服务器列表")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    showAdd = true
+                } label: {
+                    Label("添加", systemImage: "plus.circle.fill")
+                        .font(.subheadline).bold()
+                }
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(client.savedServers.enumerated()), id: \.element.id) { i, s in
+                    if i > 0 {
+                        Divider().overlay(Color(UIColor.label).opacity(0.25))
+                    }
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(s.server)
+                                .foregroundStyle(Color(UIColor.label))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(s.username)
+                                .font(.caption)
+                                .foregroundColor(Color(UIColor.label).opacity(0.55))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if s.id == client.activeServerId {
+                            Text("使用中")
+                                .font(.caption2).bold()
+                                .foregroundColor(.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.18))
+                                .clipShape(Capsule())
+                        }
+                        Button {
+                            pendingDelete = s
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.subheadline)
+                                .foregroundColor(.red)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if s.id != client.activeServerId {
+                            client.switchServer(s)
+                            Task { await loadCounts() }
+                        }
+                    }
+                }
+            }
+            Text("点一行切换到那个服务器；添加要输入新服务器的地址和账号密码登录一次，之后切换不用再输。")
+                .font(.caption)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
+        }
+        .padding(16)
+        .glassCard(cornerRadius: 16)
     }
 
     private func loadCounts() async {
@@ -2039,6 +2199,7 @@ struct AccountView: View {
 struct AccountEditView: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
+    var adding = false
     let onSaved: () -> Void
     @State private var server = ""
     @State private var user = ""
@@ -2097,7 +2258,7 @@ struct AccountEditView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
                             } else {
-                                Text("保存并重新登录")
+                                Text(adding ? "添加并登录" : "保存并重新登录")
                                     .font(.headline)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
@@ -2109,7 +2270,7 @@ struct AccountEditView: View {
                     .padding()
                 }
             }
-            .navigationTitle("编辑账号")
+            .navigationTitle(adding ? "添加服务器" : "编辑账号")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2117,8 +2278,10 @@ struct AccountEditView: View {
                 }
             }
             .onAppear {
-                server = client.server
-                user = client.username
+                if !adding {
+                    server = client.server
+                    user = client.username
+                }
             }
         }
     }
@@ -2152,7 +2315,6 @@ struct AccountEditView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
-    @State private var confirmLogout = false
     @AppStorage("tmdb_api_key") private var tmdbKey = ""
     @AppStorage("appearance_mode") private var appearanceMode = 0
     @AppStorage("gesture_double_tap") private var gestureDoubleTap = true
@@ -2174,13 +2336,11 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     sectionHeader("外观")
                     VStack(spacing: 0) {
-                        Picker("外观", selection: $appearanceMode) {
-                            Text("跟随系统").tag(0)
-                            Text("浅色").tag(1)
-                            Text("暗色").tag(2)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(14)
+                        appearanceRow(icon: "circle.lefthalf.filled", color: .gray, title: "跟随系统", tag: 0)
+                        Divider().padding(.leading, 58)
+                        appearanceRow(icon: "sun.max.fill", color: .orange, title: "浅色", tag: 1)
+                        Divider().padding(.leading, 58)
+                        appearanceRow(icon: "moon.fill", color: .indigo, title: "暗色", tag: 2)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2253,34 +2413,16 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.34")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.35")
                     }
                     .glassCard(cornerRadius: 14)
 
-                    Button {
-                        confirmLogout = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
-                            Text("退出登录")
-                                .font(.headline)
-                        }
-                        .foregroundColor(.red)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                    }
-                    .glassCard(cornerRadius: 14)
-                    .padding(.top, 4)
                 }
                 .padding()
             }
         }
         .navigationTitle("设置")
         .onAppear { refreshLogFile(); refreshCacheSize() }
-        .confirmationDialog("确定要退出登录吗？", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) { client.logout() }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     private func refreshCacheSize() {
@@ -2309,6 +2451,27 @@ struct SettingsView: View {
             .font(.subheadline).bold()
             .foregroundColor(Color(UIColor.label).opacity(0.55))
             .padding(.leading, 4)
+    }
+
+    private func appearanceRow(icon: String, color: Color, title: String, tag: Int) -> some View {
+        Button {
+            appearanceMode = tag
+        } label: {
+            HStack(spacing: 12) {
+                settingsIcon(icon, color)
+                Text(title)
+                    .foregroundStyle(Color(UIColor.label))
+                Spacer()
+                if appearanceMode == tag {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline).bold()
+                        .foregroundColor(.blue)
+                }
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func settingsIcon(_ name: String, _ color: Color) -> some View {
