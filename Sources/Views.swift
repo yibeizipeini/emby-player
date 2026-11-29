@@ -727,6 +727,7 @@ struct SeriesView: View {
 
 struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
+    @Environment(\.dismiss) private var dismiss
     let item: EmbyItem
     @State private var detail: EmbyItem?
     @State private var rootItem: EmbyItem?
@@ -763,9 +764,23 @@ struct DetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .ignoresSafeArea(edges: .top)
+            .overlay(alignment: .topLeading) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(.black.opacity(0.35), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 16)
+                .padding(.top, 6)
+            }
         }
-        .navigationTitle(current.SeriesName ?? current.Name)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(item: $playItem) { p in
             PlayerScreen(item: p)
         }
@@ -785,15 +800,21 @@ struct DetailView: View {
             .frame(height: 430)
             .overlay { backdropImage }
             .overlay {
-                LinearGradient(colors: [.clear, .black.opacity(0.30), Color(UIColor.systemBackground)],
-                               startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .clear, location: 0.45),
+                    .init(color: .black.opacity(0.35), location: 0.78),
+                    .init(color: .black.opacity(0.55), location: 0.90),
+                    .init(color: Color(UIColor.systemBackground), location: 1.0)
+                ], startPoint: .top, endPoint: .bottom)
             }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let genres = current.Genres, !genres.isEmpty {
-                        Text(genres.prefix(3).joined(separator: " · "))
+                        Text(genres.prefix(3).map(genreZH).joined(separator: " · "))
                             .font(.caption).bold()
-                            .foregroundColor(.white.opacity(0.75))
+                            .foregroundColor(.white)
+                            .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
                     }
                     TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
                     if !metaParts.isEmpty {
@@ -804,7 +825,7 @@ struct DetailView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(.white.opacity(0.18))
+                                    .background(.black.opacity(0.38))
                                     .clipShape(Capsule())
                             }
                         }
@@ -837,6 +858,35 @@ struct DetailView: View {
             parts.append(q)
         }
         return parts
+    }
+
+    private func genreZH(_ g: String) -> String {
+        switch g.lowercased() {
+        case "sci-fi & fantasy": return "科幻奇幻"
+        case "science fiction": return "科幻"
+        case "fantasy": return "奇幻"
+        case "drama": return "剧情"
+        case "comedy": return "喜剧"
+        case "action": return "动作"
+        case "adventure": return "冒险"
+        case "animation": return "动画"
+        case "crime": return "犯罪"
+        case "documentary": return "纪录片"
+        case "horror": return "恐怖"
+        case "mystery": return "悬疑"
+        case "romance": return "爱情"
+        case "thriller": return "惊悚"
+        case "family": return "家庭"
+        case "history": return "历史"
+        case "music": return "音乐"
+        case "war": return "战争"
+        case "western": return "西部"
+        case "reality": return "真人秀"
+        case "talk": return "脱口秀"
+        case "news": return "新闻"
+        case "kids": return "儿童"
+        default: return g
+        }
     }
 
     private var qualityText: String? {
@@ -1083,7 +1133,7 @@ struct DetailView: View {
     @ViewBuilder
     private var infoList: some View {
         let rows: [(String, String)] = [
-            ("类型", (current.Genres ?? []).joined(separator: "、")),
+            ("类型", (current.Genres ?? []).map(genreZH).joined(separator: "、")),
             ("年份", current.ProductionYear.map(String.init) ?? ""),
             ("时长", current.RunTimeTicks.map { formatDuration($0) } ?? ""),
             ("评分", current.CommunityRating.map { String(format: "%.1f", $0) } ?? ""),
@@ -1720,7 +1770,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.15")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.16")
                     }
                     .glassCard(cornerRadius: 14)
 

@@ -143,8 +143,19 @@ struct PlayerScreen: View {
             }
         }
         .task(id: controlsGeneration) {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            // A newer poke cancels this task. A cancelled sleep must NOT
+            // fall through to the hide below: with try? the cancellation
+            // was swallowed and the dying task hid the controls instantly,
+            // so every tap flashed the controls and killed them at once
+            // (diagnosed from the 2026-11-29 exported playback log).
+            do {
+                try await Task.sleep(nanoseconds: 4_000_000_000)
+            } catch {
+                PLog.add("自动隐藏计时被取消（不隐藏）")
+                return
+            }
             if isPlaying && !isSeeking {
+                PLog.add("自动隐藏计时到点，隐藏控件")
                 withAnimation { showControls = false }
             }
         }
