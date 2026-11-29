@@ -1,0 +1,1639 @@
+import SwiftUI
+import UIKit
+import AVFoundation
+import AVKit
+import MediaPlayer
+import KSPlayer
+
+/// Reference box for playback position, written by KSPlayer's onPlay callback
+/// (which fires on the main actor from the layer delegate) and read by the
+/// progress timer / stop reporting.
+final class PlaybackProgressBox {
+    var seconds: Double = 0
+    var total: Double = 0
+    var stoppedReported = false
+}
+
+/// In-app playback diagnostic log: no computer needed. Records taps,
+/// control visibility, player state and track loads so a controls or
+/// subtitle failure can be diagnosed from evidence instead of guesses.
+/// Exported from Settings -> 播放诊断.
+enum PLog {
+    private static let key = "player_debug_log"
+
+    static func add(_ msg: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        var old = UserDefaults.standard.string(forKey: key) ?? ""
+        old += "[\(f.string(from: Date()))] \(msg)\n"
+        if old.count > 60_000 { old = String(old.suffix(60_000)) }
+        UserDefaults.standard.set(old, forKey: key)
+    }
+
+    static func text() -> String {
+        UserDefaults.standard.string(forKey: key) ?? ""
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+struct PlayerScreen: View {
+    @EnvironmentObject var client: EmbyClient
+    @Environment(\.dismiss) private var dismiss
+    let item: EmbyItem
+
+    @StateObject private var coordinator = KSVideoPlayer.Coordinator()
+    @StateObject private var progress = PlaybackProgressBoxWrapper()
+    private let progressTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
+    private let statusTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    // Custom chrome state: every control is ours, rendered in liquid glass
+    // over the bare KSVideoPlayer (video only, no built-in toolbar).
+    @State private var playerState: KSPlayerState = .initialized
+    @State private var currentTime: Double = 0
+    @State private var totalTime: Double = 0
+    @State private var sliderValue: Double = 0
+    @State private var isSeeking = false
+    @State private var showControls = true
+    @State private var systemVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var isVolumeDragging = false
+    @State private var showOverview = false
+    @State private var currentItem: EmbyItem
+    @State private var showEpisodes = false
+    @State private var showSubtitles = false
+    @AppStorage("sub_font_size") private var subFontSize: Double = 16
+    @AppStorage("sub_bold") private var subBold: Bool = true
+    @AppStorage("sub_color") private var subColor: String = "#FFFFFF"
+    @AppStorage("sub_outline") private var subOutline: Bool = true
+    @AppStorage("sub_outline_color") private var subOutlineColor: String = "#000000"
+    @AppStorage("sub_shadow") private var subShadow: Bool = true
+    @AppStorage("sub_shadow_color") private var subShadowColor: String = "#000000"
+    @State private var resolutionLabel: String = ""
+    @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = true
+    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = true
+    @AppStorage("gesture_side_adjust") private var gestureSideAdjust: Bool = true
+    @State private var dragKind: Int = 0
+    @State private var dragStartTime: Double = 0
+    @State private var dragStartLevel: CGFloat = 0
+    @State private var dragIsBrightness: Bool = true
+    @State private var gestureSeekTarget: Double?
+    @State private var gestureLevelIcon: String?
+    @State private var gestureLevelValue: CGFloat = 0
+    @State private var mediaBadges: [String] = []
+    @State private var episodes: [EmbyItem] = []
+    @State private var controlsGeneration = 0
+    @State private var lastPokeAt = Date.distantPast
+    @State private var rate: Float = 1.0
+    @State private var audioTracks: [MediaPlayerTrack] = []
+    @State private var subtitleTracks: [MediaPlayerTrack] = []
+    @State private var subtitleInfos: [any SubtitleInfo] = []
+
+    // The subtitle menu's checkmark reads this mirror, set synchronously in
+    // the tap action: PlayerScreen does not observe SubtitleModel, so reading
+    // the model at menu-build time showed the stale selection (his actual
+    // bug — the subtitles themselves always rendered fine).
+    @State private var selectedSubID: String?
+
+    // Status pill state (network speed / clock / battery).
+    @State private var now = Date()
+    @State private var batteryLevel: Float = -1
+    @State private var netSpeedBps: Int64?
+    @State private var lastBytesRead: Int64?
+    @State private var speedSamples: [Int64] = []
+
+    init(item: EmbyItem) {
+        self.item = item
+        _currentItem = State(initialValue: item)
+        // Use the FFmpeg-based player as the primary engine so every container
+        // and codec (mkv, ass subtitles, ...) plays locally without transcoding.
+        KSOptions.firstPlayerType = KSMEPlayer.self
+    }
+
+    private var options: KSOptions {
+        let o = KSOptions()
+        // Resume where the user left off; KSPlayer seeks inside the file itself.
+        o.startPlayTime = Double(currentItem.resumeTicks) / 10_000_000
+        // Image-subtitle tracks only start decoding once selected; without
+        // this KSPlayer lets the reader run ahead, so a newly selected
+        // subtitle stays invisible for seconds. With it, selection re-seeks
+        // to the playhead and cues start right away (his lag report).
+        o.isSeekImageSubtitle = true
+        return o
+    }
+
+    private var isPlaying: Bool { coordinator.state.isPlaying }
+    private var isBuffering: Bool {
+        playerState == .buffering || playerState == .preparing || playerState == .initialized
+    }
+    private var isEnded: Bool { playerState == .playedToTheEnd }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            // No .id() on the player view: with a shared coordinator,
+            // the old view's dismantle (resetPlayer) can land after the
+            // new view's makeView and kill the fresh player layer -
+            // episode switches died silently that way (2026-11-29 log:
+            // after the switch the player stayed nil). URL changes are
+            // handled by KSVideoPlayer.updateView -> makeView ->
+            // playerLayer.set(url:).
+            KSVideoPlayer(coordinator: coordinator,
+                          url: client.directStreamURL(currentItem),
+                          options: options)
+                .onStateChanged { _, state in
+                    playerState = state
+                    PLog.add("播放器状态 \(stateZH(state))")
+                    if state == .readyToPlay {
+                        reloadTracks()
+                        reloadTracksSoon()
+                    }
+                }
+                .modifier(PlayerTapGestures(
+                    doubleTapEnabled: gestureDoubleTap,
+                    onSingle: { PLog.add("点击到达播放器层"); toggleControls() },
+                    onDouble: { loc in doubleTapSeek(location: loc) }
+                ))
+                .gesture(playerDragGesture)
+                .ignoresSafeArea()
+            SubtitleOverlay(model: coordinator.subtitleModel,
+                            bottomPadding: (showControls || !isPlaying) ? 106 : 28)
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.25), value: showControls)
+            if let t = gestureSeekTarget {
+                HStack(spacing: 7) {
+                    Image(systemName: "forward.fill")
+                        .font(.subheadline)
+                    Text(formatTime(t))
+                        .font(.headline).bold().monospacedDigit()
+                        .lineLimit(1)
+                    Text("/ \(formatTime(totalTime))")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: Capsule())
+                .allowsHitTesting(false)
+            }
+            if let icon = gestureLevelIcon {
+                VStack(spacing: 7) {
+                    Image(systemName: icon)
+                        .font(.headline)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.3))
+                            .frame(width: 90, height: 4)
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: 90 * gestureLevelValue, height: 4)
+                    }
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: Capsule())
+                .allowsHitTesting(false)
+            }
+            // The chrome MUST be bound to showControls: it was rendered
+            // unconditionally, so the state flipped (and logged) on taps
+            // and on the auto-hide timer while nothing on screen ever
+            // changed - the real cause of "tap the blank area and the
+            // controls won't hide" all along. Hit testing follows
+            // visibility so hidden controls can't eat player taps.
+            chrome
+                .opacity(showControls ? 1 : 0)
+                .allowsHitTesting(showControls)
+                .animation(.easeInOut(duration: 0.25), value: showControls)
+            if showEpisodes {
+                episodePanel
+                    .transition(.move(edge: .trailing))
+                    .zIndex(10)
+            }
+            if showSubtitles {
+                subtitlePanel
+                    .transition(.move(edge: .trailing))
+                    .zIndex(10)
+            }
+        }
+        .task(id: controlsGeneration) {
+            // A newer poke cancels this task. A cancelled sleep must NOT
+            // fall through to the hide below: with try? the cancellation
+            // was swallowed and the dying task hid the controls instantly,
+            // so every tap flashed the controls and killed them at once
+            // (diagnosed from the 2026-11-29 exported playback log).
+            do {
+                try await Task.sleep(nanoseconds: 4_000_000_000)
+            } catch {
+                PLog.add("自动隐藏计时被取消（不隐藏）")
+                return
+            }
+            if isPlaying && !isSeeking {
+                PLog.add("自动隐藏计时到点，隐藏控件")
+                withAnimation { showControls = false }
+            }
+        }
+        .onAppear {
+            PLog.add("进入播放页 条目=\(currentItem.Id) 类型=\(typeZH(currentItem.type))")
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            refreshStatus()
+            setupReporting()
+            refreshBadges(for: currentItem)
+            systemVolume = AVAudioSession.sharedInstance().outputVolume
+            AppOrientation.set(.landscape, rotateTo: .landscape)
+        }
+        .onReceive(progressTimer) { _ in reportProgress() }
+        .onReceive(statusTimer) { _ in refreshStatus() }
+        .onDisappear {
+            reportStopped()
+            AppOrientation.set(.portrait, rotateTo: .portrait)
+        }
+        .sheet(isPresented: $showOverview) { overviewSheet }
+    }
+
+    // MARK: - Liquid-glass chrome
+
+    private var chrome: some View {
+        ZStack {
+            VStack {
+                LinearGradient(colors: [.black.opacity(0.40), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 100)
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.50)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 180)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack {
+                ZStack {
+                    HStack(alignment: .top, spacing: 10) {
+                        Button {
+                            PLog.add("按关闭按钮，退出播放")
+                            dismiss()
+                            reportStopped()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .glassEffect(.regular, in: Circle())
+                                // The one chrome button that had no explicit
+                                // hit shape: with glassEffect the tap could
+                                // miss it entirely (his 2026-11-29 report:
+                                // top-left X dead while play/menu worked).
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        HStack {
+                            AirPlayButton()
+                                .frame(width: 22, height: 22)
+                        }
+                        .frame(width: 34, height: 34)
+                        .glassEffect(.regular, in: Circle())
+                        Spacer()
+                        volumeCapsule
+                    }
+                    statusText
+                        .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+            HStack(spacing: 22) {
+                skipButton(icon: "gobackward.15", seconds: -15)
+                Button {
+                    togglePlay()
+                } label: {
+                    Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
+                        .font(.system(size: 19))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 46)
+                        .glassEffect(.regular, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                skipButton(icon: "goforward.15", seconds: 15)
+            }
+
+            VStack {
+                Spacer()
+                bottomArea
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private var volumeCapsule: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.75))
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.28))
+                        .frame(height: 4)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: w * CGFloat(systemVolume), height: 4)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 11, height: 11)
+                        .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                        .offset(x: w * CGFloat(systemVolume) - 5.5)
+                }
+                .frame(height: 20)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in
+                            isVolumeDragging = true
+                            pokeControls()
+                            let f = Float(min(max(v.location.x / max(w, 1), 0), 1))
+                            systemVolume = f
+                            SystemVolumeSetter.set(f)
+                        }
+                        .onEnded { _ in isVolumeDragging = false }
+                )
+            }
+            .frame(width: 92, height: 20)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 11))
+                .foregroundColor(.white)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+        .background {
+            // Hidden system volume view: the bridge that lets the
+            // custom slider actually change the system volume.
+            SystemVolumeBridge()
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+        }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)) { v in
+            if !isVolumeDragging { systemVolume = v }
+        }
+    }
+
+    private var bottomArea: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let sn = currentItem.SeriesName, !sn.isEmpty {
+                        Text(currentItem.Name)
+                            .font(.caption).bold()
+                            .foregroundColor(.white.opacity(0.75))
+                            .lineLimit(1)
+                        Text(sn)
+                            .font(.headline).bold()
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    } else {
+                        Text(currentItem.Name)
+                            .font(.headline).bold()
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    }
+                    if !mediaBadges.isEmpty {
+                        HStack(spacing: 5) {
+                            ForEach(mediaBadges, id: \.self) { b in
+                                Text(b)
+                                    .font(.caption2).bold()
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(.white.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.top, 3)
+                    }
+                }
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                Spacer()
+                HStack(spacing: 10) {
+                    if currentItem.type == "Episode", currentItem.SeriesId != nil {
+                        episodeButton
+                    }
+                    rateMenu
+                    audioMenu
+                    subtitleMenu
+                    if currentItem.Overview?.isEmpty == false {
+                        moreMenu
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                Text(formatTime(sliderValue))
+                    .font(.caption).bold().monospacedDigit()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .frame(width: 60)
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let frac = CGFloat(min(max(sliderValue / max(totalTime, 1), 0), 1))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(height: isSeeking ? 6 : 4)
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: w * frac, height: isSeeking ? 6 : 4)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: isSeeking ? 15 : 11, height: isSeeking ? 15 : 11)
+                            .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                            .offset(x: w * frac - (isSeeking ? 7.5 : 5.5))
+                        if isSeeking {
+                            Text(formatTime(sliderValue))
+                                .font(.caption).bold().monospacedDigit()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
+                                .offset(x: min(max(w * frac - 26, 0), max(w - 52, 0)), y: -27)
+                        }
+                    }
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { v in
+                                if !isSeeking { isSeeking = true }
+                                pokeControls()
+                                let f = min(max(v.location.x / max(w, 1), 0), 1)
+                                sliderValue = Double(f) * max(totalTime, 1)
+                            }
+                            .onEnded { _ in
+                                seek(to: sliderValue)
+                                isSeeking = false
+                                pokeControls()
+                            }
+                    )
+                }
+                .frame(height: 24)
+                Text("-" + formatTime(max(totalTime - sliderValue, 0)))
+                    .font(.caption).bold().monospacedDigit()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .frame(width: 60)
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+            }
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                showOverview = true
+            } label: {
+                Label("简介", systemImage: "text.alignleft")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+        }
+    }
+
+    private var overviewSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(currentItem.Overview ?? "")
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("简介")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showOverview = false }
+                }
+            }
+        }
+    }
+
+    private var rateMenu: some View {
+        Menu {
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                Button {
+                    rate = Float(r)
+                    coordinator.playerLayer?.player.playbackRate = Float(r)
+                    pokeControls()
+                } label: {
+                    if Float(r) == rate {
+                        Label(rateText(r) + "×", systemImage: "checkmark")
+                    } else {
+                        Text(rateText(r) + "×")
+                    }
+                }
+            }
+        } label: {
+            Text(rateText(Double(rate)) + "×")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+        }
+    }
+
+    private var audioMenu: some View {
+        Menu {
+            if audioTracks.isEmpty {
+                Button("无可选音轨") {}
+                    .disabled(true)
+            }
+            ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
+                Button {
+                    coordinator.playerLayer?.player.select(track: track)
+                    // One light refresh for the checkmark; the old double
+                    // reload (0.4s + 1.6s) re-rendered the whole player
+                    // twice after every selection and made the UI stutter.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        reloadTracks()
+                    }
+                } label: {
+                    if track.isEnabled {
+                        Label(track.name, systemImage: "checkmark")
+                    } else {
+                        Text(track.name)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "waveform")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+        }
+    }
+
+    private var subtitleMenu: some View {
+        Button {
+            openSubtitles()
+        } label: {
+            Image(systemName: "captions.bubble")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Subtitle picker (custom panel, not a SwiftUI Menu)
+
+    // The system Menu's checkmark never reflected the live selection
+    // (his report across v2.19-v2.22), while the 2026-11-29 log proved
+    // the model itself switches within ~0.2s. This panel draws its own
+    // checkmark from the mirror the selection writes, re-synced from
+    // the model every time the panel opens.
+    private var subtitlePanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeSubtitles() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "captions.bubble.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                        Text("字幕")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        if !subtitleInfos.isEmpty {
+                            Text("\(subtitleInfos.count) 条")
+                                .font(.caption).bold()
+                                .foregroundColor(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button {
+                            closeSubtitles()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            subtitleRow(title: "关闭字幕", icon: "eye.slash", selected: selectedSubID == nil) {
+                                coordinator.subtitleModel.selectedSubtitleInfo = nil
+                                selectedSubID = nil
+                                PLog.add("关闭字幕")
+                                closeSubtitles()
+                                pokeControls()
+                            }
+                            if subtitleInfos.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "captions.bubble")
+                                        .font(.system(size: 26))
+                                        .foregroundColor(.white.opacity(0.35))
+                                    Text("无可选字幕")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.55))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 26)
+                            }
+                            ForEach(subtitleInfos, id: \.subtitleID) { info in
+                                subtitleRow(title: info.name, icon: nil, selected: selectedSubID == info.subtitleID) {
+                                    selectSubtitle(info)
+                                    closeSubtitles()
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption).bold()
+                                .foregroundColor(.white.opacity(0.6))
+                            Text("字幕设置")
+                                .font(.subheadline).bold()
+                                .foregroundColor(.white.opacity(0.85))
+                        }
+                        .padding(.bottom, 10)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.black.opacity(0.4)], startPoint: .top, endPoint: .bottom))
+                            Text("字幕预览效果")
+                                .font(.system(size: CGFloat(subFontSize), weight: subBold ? .bold : .regular))
+                                .foregroundColor(Color(hexString: subColor))
+                                .modifier(SubtitleTextStyle(
+                                    outlineOn: subOutline,
+                                    outlineColor: Color(hexString: subOutlineColor),
+                                    shadowOn: subShadow,
+                                    shadowColor: Color(hexString: subShadowColor)))
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                        }
+                        .frame(height: 46)
+                        .padding(.bottom, 4)
+                        settingsRow("字号") {
+                            HStack(spacing: 3) {
+                                subSizeChip(13, "小")
+                                subSizeChip(16, "标准")
+                                subSizeChip(20, "大")
+                                subSizeChip(24, "特大")
+                            }
+                            .padding(3)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(Capsule())
+                        }
+                        settingsDivider
+                        settingsRow("加粗") {
+                            Toggle("", isOn: $subBold)
+                                .labelsHidden()
+                        }
+                        settingsDivider
+                        settingsRow("颜色") {
+                            ColorPicker("", selection: colorBinding($subColor), supportsOpacity: false)
+                                .labelsHidden()
+                        }
+                        settingsDivider
+                        settingsRow("描边") {
+                            HStack(spacing: 10) {
+                                if subOutline {
+                                    ColorPicker("", selection: colorBinding($subOutlineColor), supportsOpacity: false)
+                                        .labelsHidden()
+                                }
+                                Toggle("", isOn: $subOutline)
+                                    .labelsHidden()
+                            }
+                        }
+                        settingsDivider
+                        settingsRow("阴影") {
+                            HStack(spacing: 10) {
+                                if subShadow {
+                                    ColorPicker("", selection: colorBinding($subShadowColor), supportsOpacity: false)
+                                        .labelsHidden()
+                                }
+                                Toggle("", isOn: $subShadow)
+                                    .labelsHidden()
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.06)))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 12)
+                    }
+                }
+                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(maxHeight: .infinity)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.10, green: 0.10, blue: 0.12), Color(red: 0.05, green: 0.05, blue: 0.07)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                )
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
+            }
+        }
+    }
+
+    private var settingsDivider: some View {
+        Divider()
+            .overlay(Color.white.opacity(0.07))
+            .padding(.vertical, 2)
+    }
+
+    private func settingsRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.75))
+            Spacer()
+            control()
+        }
+        .padding(.vertical, 7)
+    }
+
+    private func subSizeChip(_ size: Double, _ label: String) -> some View {
+        Button {
+            subFontSize = size
+        } label: {
+            Text(label)
+                .font(.caption).bold()
+                .foregroundColor(subFontSize == size ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(subFontSize == size ? Color.white : Color.white.opacity(0.14))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func colorBinding(_ hex: Binding<String>) -> Binding<Color> {
+        Binding(
+            get: { Color(hexString: hex.wrappedValue) },
+            set: { hex.wrappedValue = $0.hexString() }
+        )
+    }
+
+    private func subtitleRow(title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.75))
+                        .frame(width: 20)
+                }
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer()
+                if selected {
+                    ZStack {
+                        Circle().fill(Color.white)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .black))
+                            .foregroundColor(.black)
+                    }
+                    .frame(width: 20, height: 20)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(selected ? Color.white.opacity(0.13) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectSubtitle(_ info: any SubtitleInfo) {
+        coordinator.subtitleModel.selectedSubtitleInfo = info
+        selectedSubID = info.subtitleID
+        PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
+        if let track = info as? MediaPlayerTrack {
+            coordinator.playerLayer?.player.select(track: track)
+        }
+        pokeControls()
+    }
+
+    private func openSubtitles() {
+        // Re-sync the checkmark from the player model at open time so
+        // the panel always shows the track that is actually live.
+        selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
+        pokeControls()
+        withAnimation(.easeInOut(duration: 0.28)) { showSubtitles = true }
+    }
+
+    private func closeSubtitles() {
+        withAnimation(.easeInOut(duration: 0.25)) { showSubtitles = false }
+    }
+
+
+    // MARK: - Episode picker
+
+    private var episodeButton: some View {
+        Button {
+            openEpisodePicker()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "list.bullet")
+                Text("选集")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openEpisodePicker() {
+        pokeControls()
+        withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
+        if episodes.isEmpty, let sid = currentItem.SeriesId {
+            Task {
+                if let eps = try? await client.fetchEpisodes(seriesId: sid) {
+                    episodes = eps
+                }
+            }
+        }
+    }
+
+    private var seasonGroups: [(season: Int, eps: [EmbyItem])] {
+        let grouped = Dictionary(grouping: episodes) { $0.ParentIndexNumber ?? 1 }
+        return grouped.keys.sorted().map { key in
+            (season: key, eps: (grouped[key] ?? []).sorted { ($0.IndexNumber ?? 0) < ($1.IndexNumber ?? 0) })
+        }
+    }
+
+    private var episodePanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeEpisodePanel() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("选集")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            closeEpisodePanel()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    if episodes.isEmpty {
+                        Spacer()
+                        VStack(spacing: 10) {
+                            ProgressView().tint(.white)
+                            Text("加载剧集…")
+                                .font(.footnote)
+                                .foregroundColor(.white.opacity(0.6))
+                        }
+                        .frame(maxWidth: .infinity)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(seasonGroups, id: \.season) { group in
+                                    Text("第 \(group.season) 季")
+                                        .font(.subheadline).bold()
+                                        .foregroundColor(.white.opacity(0.85))
+                                        .padding(.horizontal, 16)
+                                        .padding(.top, 14)
+                                        .padding(.bottom, 4)
+                                    ForEach(group.eps) { ep in
+                                        episodeRow(ep)
+                                        Divider()
+                                            .overlay(Color.white.opacity(0.10))
+                                            .padding(.leading, 16)
+                                    }
+                                }
+                            }
+                            .padding(.bottom, 18)
+                        }
+                    }
+                }
+                .frame(width: min(max(geo.size.width * 0.44, 320), 500))
+                .frame(maxHeight: .infinity)
+                .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
+            }
+        }
+    }
+
+    private func episodeRow(_ ep: EmbyItem) -> some View {
+        let isCurrent = ep.Id == currentItem.Id
+        return Button {
+            switchEpisode(ep)
+        } label: {
+            HStack(spacing: 12) {
+                episodeThumb(ep)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(episodeRowTitle(ep))
+                        .font(.subheadline).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(episodeRowSub(ep))
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.55))
+                        .lineLimit(1)
+                    if let ov = ep.Overview, !ov.isEmpty {
+                        Text(ov)
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.55))
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+                if isCurrent {
+                    Text("播放中")
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                } else if ep.UserData?.Played == true {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(isCurrent ? Color.white.opacity(0.10) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func episodeThumb(_ ep: EmbyItem) -> some View {
+        AsyncImage(url: client.imageURL(ep, maxHeight: 160)) { phase in
+            switch phase {
+            case .success(let img):
+                img.resizable().scaledToFill()
+            default:
+                ZStack {
+                    Color.white.opacity(0.12)
+                    Image(systemName: "play.rectangle")
+                        .foregroundColor(.white.opacity(0.5))
+                }
+            }
+        }
+        .frame(width: 104, height: 58)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func episodeRowTitle(_ ep: EmbyItem) -> String {
+        if let n = ep.IndexNumber {
+            return "第\(n)集 · \(ep.Name)"
+        }
+        return ep.Name
+    }
+
+    private func episodeRowSub(_ ep: EmbyItem) -> String {
+        var parts: [String] = []
+        if let ticks = ep.RunTimeTicks, ticks > 0 {
+            parts.append(formatTime(Double(ticks) / 10_000_000))
+        }
+        if ep.UserData?.Played == true {
+            parts.append("已看完")
+        } else if let pct = ep.UserData?.PlayedPercentage, pct > 0 {
+            parts.append("已看 \(Int(pct))%")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func closeEpisodePanel() {
+        withAnimation(.easeInOut(duration: 0.25)) { showEpisodes = false }
+    }
+
+    private func switchEpisode(_ ep: EmbyItem) {
+        closeEpisodePanel()
+        guard ep.Id != currentItem.Id else { return }
+        PLog.add("选集切换 \(currentItem.Id) -> \(ep.Id) \(ep.Name)")
+        // Report the old episode's stop BEFORE currentItem changes:
+        // reportStopped reads currentItem.
+        reportStopped()
+        let box = progress.box
+        box.seconds = 0
+        box.total = 0
+        box.stoppedReported = false
+        audioTracks = []
+        subtitleTracks = []
+        subtitleInfos = []
+        playerState = .initialized
+        currentTime = 0
+        totalTime = 0
+        sliderValue = 0
+        currentItem = ep
+        resolutionLabel = ""
+        setupReporting()
+        refreshBadges(for: ep)
+        pokeControls()
+    }
+
+    // MARK: - Media badges (HDR / Dolby / resolution / codec / audio)
+
+    private func refreshBadges(for item: EmbyItem) {
+        if item.MediaSources != nil {
+            mediaBadges = computeBadges(item)
+            return
+        }
+        mediaBadges = []
+        Task {
+            if let d = try? await client.fetchItemDetail(id: item.Id) {
+                mediaBadges = computeBadges(d)
+            }
+        }
+    }
+
+    private func computeBadges(_ item: EmbyItem) -> [String] {
+        guard let streams = item.MediaSources?.first?.MediaStreams else { return [] }
+        var out: [String] = []
+        let videos = streams.filter { $0.type == "Video" }
+        let v = videos.max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
+        if let v {
+            let rangeType = (v.VideoRangeType ?? "").uppercased()
+            let range = (v.VideoRange ?? "").uppercased()
+            let profile = (v.Profile ?? "").lowercased()
+            let disp = (v.DisplayTitle ?? "").uppercased()
+            let transfer = (v.ColorTransfer ?? "").lowercased()
+            if rangeType.hasPrefix("DOVI") || range == "DOVI" || profile.contains("dvhe") || profile.contains("dvav") || disp.contains("DOVI") {
+                out.append("杜比视界")
+            } else if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+") {
+                out.append("HDR10+")
+            } else if range == "HDR10" || rangeType == "HDR10" || transfer == "smpte2084" {
+                out.append("HDR10")
+            } else if range == "HLG" || transfer == "arib-std-b67" {
+                out.append("HLG")
+            }
+            let w = v.Width ?? item.Width ?? 0
+            let h = v.Height ?? item.Height ?? 0
+            if h >= 2000 || w >= 3800 {
+                out.append("4K")
+            } else if h >= 1000 || w >= 1900 {
+                out.append("1080P")
+            } else if h >= 700 || w >= 1200 {
+                out.append("720P")
+            }
+            switch (v.Codec ?? "").lowercased() {
+            case "hevc": out.append("HEVC")
+            case "av1": out.append("AV1")
+            case "vp9": out.append("VP9")
+            case "h264": out.append("H.264")
+            default: break
+            }
+            if v.BitDepth == 10 {
+                out.append("10bit")
+            }
+        }
+        let audios = streams.filter { $0.type == "Audio" }
+        let a = audios.first { $0.IsDefault == true } ?? audios.first
+        if let a {
+            let profile = a.Profile ?? ""
+            let disp = a.DisplayTitle ?? ""
+            let codec = (a.Codec ?? "").lowercased()
+            if profile.localizedCaseInsensitiveContains("atmos") || disp.localizedCaseInsensitiveContains("atmos") {
+                out.append("杜比全景声")
+            } else if profile.localizedCaseInsensitiveContains("dts:x") || disp.localizedCaseInsensitiveContains("dts:x") {
+                out.append("DTS:X")
+            } else if codec == "truehd" {
+                out.append("TrueHD")
+            } else if profile.localizedCaseInsensitiveContains("dts-hd ma") || disp.localizedCaseInsensitiveContains("dts-hd ma") {
+                out.append("DTS-HD MA")
+            } else if codec == "eac3" {
+                out.append("杜比数字+")
+            } else if codec == "dts" {
+                out.append("DTS")
+            }
+        }
+        return out
+    }
+
+    // MARK: - Player gestures (double-tap / drag seek / side adjust)
+
+    private func doubleTapSeek(location: CGPoint) {
+        let w = max(UIScreen.main.bounds.width, 1)
+        let delta: Double = location.x > w / 2 ? 15 : -15
+        let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
+        seek(to: target)
+        gestureSeekTarget = target
+        pokeControls()
+        Task {
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if dragKind == 0 { gestureSeekTarget = nil }
+        }
+    }
+
+    private var playerDragGesture: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onChanged { v in
+                let w = max(UIScreen.main.bounds.width, 1)
+                let dx = v.translation.width
+                let dy = v.translation.height
+                if dragKind == 0 {
+                    if abs(dx) > abs(dy), gestureSwipeSeek {
+                        dragKind = 1
+                        dragStartTime = sliderValue
+                    } else if abs(dy) > abs(dx), gestureSideAdjust {
+                        dragKind = 2
+                        dragIsBrightness = v.startLocation.x < w / 2
+                        dragStartLevel = dragIsBrightness
+                            ? UIScreen.main.brightness
+                            : CGFloat(AVAudioSession.sharedInstance().outputVolume)
+                    } else {
+                        return
+                    }
+                }
+                if dragKind == 1 {
+                    let span = min(max(totalTime, 1), 600)
+                    gestureSeekTarget = min(max(dragStartTime + Double(dx / w) * span, 0), max(totalTime, 1))
+                } else if dragKind == 2 {
+                    let value = min(max(dragStartLevel + CGFloat(-dy) / 250, 0), 1)
+                    gestureLevelValue = value
+                    gestureLevelIcon = dragIsBrightness ? "sun.max.fill" : "speaker.wave.2.fill"
+                    if dragIsBrightness {
+                        UIScreen.main.brightness = value
+                    } else {
+                        systemVolume = Float(value)
+                        SystemVolumeSetter.set(Float(value))
+                    }
+                }
+            }
+            .onEnded { _ in
+                if dragKind == 1, let t = gestureSeekTarget {
+                    seek(to: t)
+                    pokeControls()
+                }
+                dragKind = 0
+                gestureSeekTarget = nil
+                gestureLevelIcon = nil
+            }
+    }
+
+    // MARK: - Controls plumbing
+
+    private func skipButton(icon: String, seconds: Double) -> some View {
+        Button {
+            seek(to: min(max(currentTime + seconds, 0), max(totalTime, 0)))
+            pokeControls()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 15))
+                .foregroundColor(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func togglePlay() {
+        PLog.add("按播放/暂停 isPlaying=\(isPlaying) isEnded=\(isEnded)")
+        if isEnded {
+            seek(to: 0)
+            coordinator.playerLayer?.play()
+        } else if isPlaying {
+            coordinator.playerLayer?.pause()
+        } else {
+            coordinator.playerLayer?.play()
+        }
+        pokeControls()
+    }
+
+    private func seek(to time: Double) {
+        coordinator.playerLayer?.seek(time: time, autoPlay: true) { _ in }
+    }
+
+    private func toggleControls() {
+        PLog.add("toggleControls showControls=\(showControls) isPlaying=\(isPlaying)")
+        // Pure toggle: the old version refused to hide unless playing,
+        // so taps while paused/buffering (or after a dead episode
+        // switch) only ever showed the controls - his report of
+        // "tap the blank area and the controls won't hide".
+        if showControls {
+            withAnimation { showControls = false }
+            PLog.add("控件隐藏")
+        } else {
+            pokeControls()
+        }
+    }
+
+    private func pokeControls() {
+        if !showControls {
+            withAnimation { showControls = true }
+        }
+        // Scrubbing the progress bar (or dragging volume) calls this per
+        // frame: hundreds of log writes and timer restarts a second, which
+        // is what made his buttons feel laggy (2026-11-29 log flood).
+        // Coalesce: at most 4 timer bumps a second still keeps the
+        // controls awake through any drag.
+        let now = Date()
+        if now.timeIntervalSince(lastPokeAt) >= 0.25 {
+            lastPokeAt = now
+            PLog.add("pokeControls 控件显示")
+            controlsGeneration += 1
+        }
+    }
+
+    private func typeZH(_ t: String) -> String {
+        switch t {
+        case "Movie": return "电影"
+        case "Episode": return "剧集单集"
+        case "Series": return "剧集"
+        default: return t
+        }
+    }
+
+    private func stateZH(_ s: KSPlayerState) -> String {
+        switch s {
+        case .initialized: return "初始化"
+        case .preparing: return "准备中"
+        case .readyToPlay: return "可以播放"
+        case .buffering: return "缓冲中"
+        case .bufferFinished: return "缓冲完成"
+        case .paused: return "已暂停"
+        case .playedToTheEnd: return "播放结束"
+        case .error: return "播放出错"
+        default: return "\(s)"
+        }
+    }
+
+    private func reloadTracks() {
+        guard let player = coordinator.playerLayer?.player else {
+            PLog.add("轨道刷新跳过：player 为空")
+            return
+        }
+        let ns = player.naturalSize
+        if ns.width > 0, ns.height > 0 {
+            let w = Int(ns.width), h = Int(ns.height)
+            if h >= 2000 || w >= 3800 {
+                resolutionLabel = "4K"
+            } else if h >= 1000 || w >= 1900 {
+                resolutionLabel = "1080P"
+            } else if h >= 700 || w >= 1200 {
+                resolutionLabel = "720P"
+            } else {
+                resolutionLabel = "\(h)P"
+            }
+        }
+        audioTracks = player.tracks(mediaType: .audio)
+        subtitleTracks = player.tracks(mediaType: .subtitle)
+        subtitleInfos = coordinator.subtitleModel.subtitleInfos
+        selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
+        PLog.add("轨道刷新 音轨=\(audioTracks.count) 字幕轨=\(subtitleTracks.count) 字幕信息=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+    }
+
+    private func reloadTracksSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            reloadTracks()
+        }
+        // Embedded subtitle infos reach the coordinator's subtitle model
+        // about a second after readyToPlay; refresh once more for them.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            reloadTracks()
+        }
+    }
+
+    private func formatTime(_ t: Double) -> String {
+        guard t.isFinite, t > 0 else { return "00:00" }
+        let s = Int(t)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let sec = s % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, sec)
+        }
+        return String(format: "%02d:%02d", m, sec)
+    }
+
+    private func rateText(_ r: Double) -> String {
+        r == floor(r) ? String(Int(r)) : String(r)
+    }
+
+    // MARK: - Status pill (network speed / clock / battery), liquid glass
+
+    private var statusText: some View {
+        HStack(spacing: 10) {
+            if !resolutionLabel.isEmpty {
+                Text(resolutionLabel)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(.white.opacity(0.18))
+                    .clipShape(Capsule())
+            }
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.down")
+                    .font(.caption2).bold()
+                Text(speedText)
+            }
+            Text(clockText)
+            HStack(spacing: 3) {
+                Image(systemName: batteryIcon)
+                Text(batteryText)
+            }
+        }
+        .font(.caption2).bold()
+        .foregroundColor(.white.opacity(0.75))
+    }
+
+    private var clockText: String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: now)
+    }
+
+    private var speedText: String {
+        guard let spd = netSpeedBps else { return "-- KB/s" }
+        if spd >= 1_048_576 { return String(format: "%.1f MB/s", Double(spd) / 1_048_576) }
+        if spd >= 1024 { return "\(spd / 1024) KB/s" }
+        return "\(spd) B/s"
+    }
+
+    private var batteryText: String {
+        batteryLevel >= 0 ? "\(Int(batteryLevel * 100))%" : "--"
+    }
+
+    private var batteryIcon: String {
+        let state = UIDevice.current.batteryState
+        if state == .charging || state == .full {
+            return "battery.100.bolt"
+        }
+        switch batteryLevel {
+        case 0.87...: return "battery.100"
+        case 0.62...: return "battery.75"
+        case 0.37...: return "battery.50"
+        case 0.12...: return "battery.25"
+        default: return "battery.0"
+        }
+    }
+
+    private func refreshStatus() {
+        now = Date()
+        batteryLevel = UIDevice.current.batteryLevel
+        if let info = coordinator.playerLayer?.player.dynamicInfo {
+            let bytes = Int64(info.bytesRead)
+            if let last = lastBytesRead, bytes >= last {
+                speedSamples.append(bytes - last)
+                if speedSamples.count > 5 { speedSamples.removeFirst() }
+                netSpeedBps = speedSamples.reduce(0, +) / Int64(speedSamples.count)
+            }
+            lastBytesRead = bytes
+        }
+    }
+
+    // MARK: - Emby playback reporting
+
+    private func setupReporting() {
+        let box = progress.box
+        coordinator.onPlay = { current, total in
+            box.seconds = current
+            box.total = total
+            currentTime = current
+            totalTime = total
+            if !isSeeking {
+                sliderValue = current
+            }
+        }
+        client.reportPlaying(itemId: currentItem.Id)
+    }
+
+    private func reportProgress() {
+        if audioTracks.isEmpty && subtitleTracks.isEmpty {
+            reloadTracks()
+        }
+        let sel = coordinator.subtitleModel.selectedSubtitleInfo
+        PLog.add("字幕状态 选中=\(sel?.name ?? "无") 当前句数=\(coordinator.subtitleModel.parts.count)")
+        let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
+        client.reportProgress(itemId: currentItem.Id,
+                              positionTicks: ticks,
+                              isPaused: !coordinator.state.isPlaying)
+    }
+
+    private func reportStopped() {
+        let box = progress.box
+        guard !box.stoppedReported else { return }
+        box.stoppedReported = true
+        let ticks = Int64(max(0, box.seconds) * 10_000_000)
+        client.reportStopped(itemId: currentItem.Id, positionTicks: ticks)
+    }
+}
+
+/// @StateObject needs an ObservableObject; this thin wrapper just holds the box.
+final class PlaybackProgressBoxWrapper: ObservableObject {
+    let box = PlaybackProgressBox()
+}
+
+
+/// Renders the current subtitle parts from KSPlayer's subtitle model.
+/// The bare KSVideoPlayer has no subtitle rendering of its own (the full
+/// KSVideoPlayerView overlays a subtitle view); without this, selecting
+/// a subtitle track could never show anything.
+/// Single/double tap handling for the player surface: when
+/// double-tap seek is enabled the double tap must win over the
+/// single tap (exclusive composition), otherwise the single tap
+/// toggles the controls immediately, with no waiting.
+struct PlayerTapGestures: ViewModifier {
+    let doubleTapEnabled: Bool
+    let onSingle: () -> Void
+    let onDouble: (CGPoint) -> Void
+
+    func body(content: Content) -> some View {
+        if doubleTapEnabled {
+            content.gesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { onDouble($0.location) }
+                    .exclusively(before: SpatialTapGesture(count: 1)
+                        .onEnded { _ in onSingle() })
+            )
+        } else {
+            content.onTapGesture { onSingle() }
+        }
+    }
+}
+
+extension Color {
+    /// Parses "#RRGGBB"; the legacy names from the first subtitle
+    /// settings version ("white"/"yellow"/"cyan") still resolve.
+    init(hexString: String) {
+        var s = hexString.trimmingCharacters(in: .whitespaces).lowercased()
+        switch s {
+        case "white": s = "#ffffff"
+        case "yellow": s = "#ffff00"
+        case "cyan": s = "#00ffff"
+        default: break
+        }
+        if s.hasPrefix("#") { s.removeFirst() }
+        var v: UInt64 = 0
+        Scanner(string: s).scanHexInt64(&v)
+        self.init(
+            red: Double((v >> 16) & 0xFF) / 255,
+            green: Double((v >> 8) & 0xFF) / 255,
+            blue: Double(v & 0xFF) / 255
+        )
+    }
+
+    func hexString() -> String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+    }
+}
+
+/// Subtitle outline + shadow: the outline is four zero-blur shadows in
+/// the cardinal directions, the shadow one soft drop shadow. Disabled
+/// pieces render with a clear color so the chain stays static.
+struct SubtitleTextStyle: ViewModifier {
+    let outlineOn: Bool
+    let outlineColor: Color
+    let shadowOn: Bool
+    let shadowColor: Color
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: shadowOn ? shadowColor : .clear, radius: shadowOn ? 3 : 0, x: 0, y: shadowOn ? 2 : 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: outlineOn ? 1.3 : 0, y: 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: outlineOn ? -1.3 : 0, y: 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? 1.3 : 0)
+            .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? -1.3 : 0)
+    }
+}
+
+struct SubtitleOverlay: View {
+    @ObservedObject var model: SubtitleModel
+    var bottomPadding: CGFloat = 92
+    @AppStorage("sub_font_size") private var fontSize: Double = 16
+    @AppStorage("sub_bold") private var fontBold: Bool = true
+    @AppStorage("sub_color") private var colorName: String = "#FFFFFF"
+    @AppStorage("sub_outline") private var outlineOn: Bool = true
+    @AppStorage("sub_outline_color") private var outlineColorHex: String = "#000000"
+    @AppStorage("sub_shadow") private var shadowOn: Bool = true
+    @AppStorage("sub_shadow_color") private var shadowColorHex: String = "#000000"
+
+    private var textColor: Color { Color(hexString: colorName) }
+
+    var body: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 4) {
+                ForEach(model.parts) { part in
+                    if let img = part.image {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 64 * fontSize / 16)
+                    } else if let text = part.text?.string, !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: fontSize, weight: fontBold ? .bold : .regular))
+                            .foregroundColor(textColor)
+                            .modifier(SubtitleTextStyle(
+                                outlineOn: outlineOn,
+                                outlineColor: Color(hexString: outlineColorHex),
+                                shadowOn: shadowOn,
+                                shadowColor: Color(hexString: shadowColorHex)))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.5))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+            }
+            .padding(.horizontal, 30)
+        }
+        .padding(.bottom, bottomPadding)
+        .allowsHitTesting(false)
+    }
+}
+
+/// iOS only lets an app change the system volume through an
+/// MPVolumeView's internal slider, so a hidden one lives in the
+/// chrome and this helper pokes its slider for the custom UI.
+enum SystemVolumeSetter {
+    static weak var slider: UISlider?
+
+    static func set(_ value: Float) {
+        slider?.value = value
+        slider?.sendActions(for: .valueChanged)
+    }
+}
+
+struct SystemVolumeBridge: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        v.showsRouteButton = false
+        v.clipsToBounds = true
+        findSlider(in: v)
+        return v
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        if SystemVolumeSetter.slider == nil { findSlider(in: uiView) }
+    }
+
+    private func findSlider(in view: MPVolumeView) {
+        DispatchQueue.main.async {
+            if let s = view.subviews.compactMap({ $0 as? UISlider }).first {
+                SystemVolumeSetter.slider = s
+            }
+        }
+    }
+}
+
+/// AirPlay route picker for the player's top-left capsule.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .white
+        v.activeTintColor = .white
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
