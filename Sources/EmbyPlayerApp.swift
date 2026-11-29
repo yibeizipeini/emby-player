@@ -58,7 +58,7 @@ struct MainTabView: View {
                         ItemDestination(item: item)
                     }
             }
-            .tabItem { Label("账户", systemImage: "person.crop.circle.fill") }
+            .tabItem { Label("资源库", systemImage: "rectangle.stack.fill") }
             NavigationStack {
                 SearchView()
                     .navigationDestination(for: EmbyItem.self) { item in

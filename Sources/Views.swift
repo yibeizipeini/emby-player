@@ -330,10 +330,15 @@ struct HeroCell: View {
     @State private var logoURL: URL?
 
     var body: some View {
-        ZStack {
-            BackdropImageView(item: item)
-            LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.55), Color(UIColor.systemBackground)],
-                           startPoint: .top, endPoint: .bottom)
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: 560)
+            .overlay { BackdropImageView(item: item) }
+            .overlay {
+                LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.55), Color(UIColor.systemBackground)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .overlay {
             VStack(spacing: 10) {
                 Spacer()
                 Text("最新")
@@ -374,10 +379,8 @@ struct HeroCell: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
-        }
-        .frame(height: 560)
-        .frame(maxWidth: .infinity)
-        .clipped()
+            }
+            .clipped()
         .task(id: item.Id) {
             logoURL = client.logoURL(item)
             if logoURL == nil {
@@ -1411,7 +1414,7 @@ struct SearchView: View {
     }
 }
 
-// MARK: - Account (tab): Emby login info + libraries
+// MARK: - 资源库 (tab): Emby login info
 
 struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
@@ -1421,8 +1424,6 @@ struct AccountView: View {
     @State private var busy = false
     @State private var errorText = ""
     @State private var savedTip = false
-    @State private var views: [EmbyItem] = []
-    @State private var libError = ""
 
     var body: some View {
         ZStack {
@@ -1440,14 +1441,11 @@ struct AccountView: View {
                             .font(.footnote)
                             .foregroundColor(.red)
                     }
-                    librariesSection
                 }
                 .padding()
             }
         }
-        .navigationTitle("账户")
-        .task { await loadLibs() }
-        .refreshable { await loadLibs() }
+        .navigationTitle("资源库")
         .onAppear {
             if server.isEmpty { server = client.server }
             if user.isEmpty { user = client.username }
@@ -1518,49 +1516,6 @@ struct AccountView: View {
         .padding(.vertical, 12)
     }
 
-    private var librariesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("媒体库")
-                .font(.headline)
-                .foregroundStyle(Color(UIColor.label))
-            if !libError.isEmpty {
-                Text(libError)
-                    .foregroundColor(.red)
-                    .font(.footnote)
-            }
-            ForEach(views) { v in
-                NavigationLink {
-                    LibraryView(folder: v)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: icon(for: v))
-                            .font(.title3)
-                            .foregroundStyle(Color(UIColor.label))
-                            .frame(width: 30)
-                        Text(v.Name)
-                            .font(.headline)
-                            .foregroundStyle(Color(UIColor.label))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundColor(Color(UIColor.label).opacity(0.5))
-                    }
-                    .padding(14)
-                    .glassCard(cornerRadius: 14)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func icon(for v: EmbyItem) -> String {
-        switch v.CollectionType {
-        case "movies": return "film"
-        case "tvshows": return "tv"
-        case "music": return "music.note"
-        default: return "folder"
-        }
-    }
-
     private func saveLogin() async {
         busy = true
         errorText = ""
@@ -1569,20 +1524,10 @@ struct AccountView: View {
             try await client.login(server: server, username: user, password: pass)
             pass = ""
             savedTip = true
-            await loadLibs()
         } catch {
             errorText = error.localizedDescription
         }
         busy = false
-    }
-
-    private func loadLibs() async {
-        do {
-            views = try await client.fetchViews()
-            libError = ""
-        } catch {
-            libError = "加载失败：\(error.localizedDescription)"
-        }
     }
 }
 
@@ -1611,7 +1556,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.12")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.13")
                     }
                     .glassCard(cornerRadius: 14)
 
