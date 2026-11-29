@@ -70,17 +70,18 @@ struct PlayerScreen: View {
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
-                    if state == .readyToPlay { reloadTracks() }
+                    if state == .readyToPlay { reloadTracks(); disablePlayerGestures() }
                 }
                 .ignoresSafeArea()
-            // Tap layer above the video: KSPlayer's UIKit view swallows taps
-            // with its own gesture recognizers, so a tap gesture attached to
-            // the representable never fires once playback is running. This
-            // SwiftUI layer sits on top and reliably receives the tap.
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { toggleControls() }
+            // Tap catcher above the video, present only while the chrome is
+            // hidden: KSPlayer's player view carries its own full-screen tap
+            // recognizer (on its controllerView) that swallows every tap,
+            // and a purely drawn SwiftUI layer cannot win hit-testing
+            // against that real UIKit subview. A real UIView catcher can.
+            if !showControls && isPlaying {
+                TapCatcherView { toggleControls() }
+                    .ignoresSafeArea()
+            }
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
@@ -130,16 +131,8 @@ struct PlayerScreen: View {
                             .font(.headline)
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .glassEffect(.regular.interactive(), in: Circle())
                     }
-                    .buttonStyle(.plain)
-                    Text(item.Name)
-                        .font(.subheadline).bold()
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
-                        .glassEffect(.regular, in: Capsule())
+                    .buttonStyle(.glass)
                     Spacer()
                     statusPill
                 }
@@ -157,9 +150,8 @@ struct PlayerScreen: View {
                         .font(.system(size: 30))
                         .foregroundColor(.white)
                         .frame(width: 68, height: 68)
-                        .glassEffect(.regular.interactive(), in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glass)
                 skipButton(icon: "goforward.15", seconds: 15)
             }
 
@@ -174,32 +166,41 @@ struct PlayerScreen: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
-            Text(formatTime(sliderValue))
-                .font(.caption).bold()
-                .foregroundColor(.white)
-                .frame(width: 54)
-            Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
-                if editing {
-                    isSeeking = true
-                    pokeControls()
-                } else {
-                    seek(to: sliderValue)
-                    isSeeking = false
-                    pokeControls()
-                }
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Text(item.Name)
+                    .font(.subheadline).bold()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer()
+                rateMenu
+                tracksMenu
             }
-            .tint(.white)
-            Text(formatTime(totalTime))
-                .font(.caption).bold()
-                .foregroundColor(.white)
-                .frame(width: 54)
-            rateMenu
-            tracksMenu
+            HStack(spacing: 12) {
+                Text(formatTime(sliderValue))
+                    .font(.caption).bold()
+                    .foregroundColor(.white)
+                    .frame(width: 54)
+                Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
+                    if editing {
+                        isSeeking = true
+                        pokeControls()
+                    } else {
+                        seek(to: sliderValue)
+                        isSeeking = false
+                        pokeControls()
+                    }
+                }
+                .tint(.white)
+                Text("-" + formatTime(max(totalTime - sliderValue, 0)))
+                    .font(.caption).bold()
+                    .foregroundColor(.white)
+                    .frame(width: 54)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .glassEffect(.regular, in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private var rateMenu: some View {
@@ -282,9 +283,8 @@ struct PlayerScreen: View {
                 .font(.system(size: 22))
                 .foregroundColor(.white)
                 .frame(width: 52, height: 52)
-                .glassEffect(.regular.interactive(), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
     }
 
     private func togglePlay() {
@@ -314,6 +314,16 @@ struct PlayerScreen: View {
     private func pokeControls() {
         withAnimation { showControls = true }
         controlsGeneration += 1
+    }
+
+    /// KSPlayer's player view installs its own full-screen tap and
+    /// double-tap recognizers (on controllerView) whose only job is
+    /// toggling the player's internal mask; they swallow every tap that
+    /// reaches the video. Turn them off: our catcher view owns taps now.
+    private func disablePlayerGestures() {
+        guard let v = coordinator.playerLayer?.player.view as? VideoPlayerView else { return }
+        v.tapGesture.isEnabled = false
+        v.doubleTapGesture.isEnabled = false
     }
 
     private func reloadTracks() {
@@ -449,4 +459,34 @@ struct PlayerScreen: View {
 /// @StateObject needs an ObservableObject; this thin wrapper just holds the box.
 final class PlaybackProgressBoxWrapper: ObservableObject {
     let box = PlaybackProgressBox()
+}
+
+
+/// A real-UIView tap catcher. Purely drawn SwiftUI layers (Color.clear)
+/// cannot win hit-testing against the player view's UIKit subviews, so
+/// the tap that re-opens the chrome rides on an actual UIView with its
+/// own recognizer, placed above the video only while chrome is hidden.
+struct TapCatcherView: UIViewRepresentable {
+    var onTap: () -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.handleTap))
+        v.addGestureRecognizer(tap)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onTap = onTap
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
+
+    final class Coordinator: NSObject {
+        var onTap: () -> Void
+        init(onTap: @escaping () -> Void) { self.onTap = onTap }
+        @objc func handleTap() { onTap() }
+    }
 }

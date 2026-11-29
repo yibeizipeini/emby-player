@@ -369,7 +369,7 @@ actor TMDBClient {
                                type: type,
                                primaryImageTag: nil)
             if let path = d["profile_path"] as? String {
-                p.remoteImageURL = "https://image.tmdb.org/t/p/w185" + path
+                p.remoteImageURL = "https://image.tmdb.org/t/p/w342" + path
             }
             return p
         }

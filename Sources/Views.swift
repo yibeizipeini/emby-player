@@ -26,38 +26,38 @@ struct LoginView: View {
                     VStack(spacing: 8) {
                         Image(systemName: "play.rectangle.on.rectangle")
                             .font(.system(size: 52))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color(UIColor.label))
                         Text("Emby 播放器")
                             .font(.largeTitle.bold())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color(UIColor.label))
                     }
                     .padding(.top, 48)
 
                     VStack(spacing: 0) {
                         fieldRow(icon: "server.rack", placeholder: "服务器地址，如 192.168.1.10:8096") {
-                            TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(.white.opacity(0.55)))
+                            TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                        Divider().overlay(Color.white.opacity(0.25))
+                        Divider().overlay(Color(UIColor.label).opacity(0.25))
                         fieldRow(icon: "person.fill", placeholder: "用户名") {
-                            TextField("", text: $user, prompt: Text("用户名").foregroundColor(.white.opacity(0.55)))
+                            TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                        Divider().overlay(Color.white.opacity(0.25))
+                        Divider().overlay(Color(UIColor.label).opacity(0.25))
                         fieldRow(icon: "lock.fill", placeholder: "密码") {
-                            SecureField("", text: $pass, prompt: Text("密码").foregroundColor(.white.opacity(0.55)))
+                            SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
                         }
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
                     .glassCard()
 
                     if !errorText.isEmpty {
                         Text(errorText)
-                            .foregroundColor(.white)
+                            .foregroundColor(Color(UIColor.label))
                             .font(.footnote)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
@@ -68,7 +68,7 @@ struct LoginView: View {
                         Task { await doLogin() }
                     } label: {
                         if busy {
-                            ProgressView().tint(.white)
+                            ProgressView().tint(Color(UIColor.label))
                         } else {
                             Text("登录")
                                 .font(.headline)
@@ -92,7 +92,7 @@ struct LoginView: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .frame(width: 22)
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(Color(UIColor.label).opacity(0.8))
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -205,15 +205,13 @@ struct HomeView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .always))
-        .frame(height: 240)
+        .frame(height: 430)
     }
 
     @ViewBuilder
     private var rows: some View {
         if !resume.isEmpty {
-            PosterRow(title: "继续观看", items: resume, gridTitle: "继续观看") {
-                try await client.fetchResume(limit: 60)
-            }
+            WideRow(title: "继续观看", items: resume)
         }
         if !latest.isEmpty {
             PosterRow(title: "最新入库", items: latest, gridTitle: "最新入库") {
@@ -262,19 +260,24 @@ struct HeroCell: View {
                     if let img = phase.image {
                         img.resizable().scaledToFill()
                     } else {
-                        Color.white.opacity(0.08)
+                        Color.black
                     }
                 }
             } else {
-                Color.white.opacity(0.08)
+                Color.black
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.78)],
+            LinearGradient(colors: [.clear, .black.opacity(0.85)],
                            startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let genres = item.Genres, !genres.isEmpty {
+                    Text(genres.prefix(3).joined(separator: " · "))
+                        .font(.caption).bold()
+                        .foregroundColor(.white.opacity(0.75))
+                }
                 Text(item.Name)
-                    .font(.title3).bold()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .font(.largeTitle).bold()
+                    .foregroundColor(.white)
+                    .lineLimit(2)
                 HStack(spacing: 8) {
                     if let y = item.ProductionYear {
                         Text(String(y))
@@ -284,17 +287,125 @@ struct HeroCell: View {
                     }
                     if item.type == "Series" {
                         Text("剧集")
+                    } else if item.type == "Movie" {
+                        Text("电影")
                     }
                 }
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.85))
+                HStack(spacing: 10) {
+                    Label("播放", systemImage: "play.fill")
+                        .font(.subheadline).bold()
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 9)
+                        .background(Color.white)
+                        .clipShape(Capsule())
+                    Image(systemName: "info.circle")
+                        .font(.title3)
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .glassEffect(.regular, in: Circle())
+                }
+                .padding(.top, 4)
             }
-            .padding()
-            .padding(.bottom, 12)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 30)
         }
-        .frame(height: 240)
+        .frame(height: 430)
         .frame(maxWidth: .infinity)
         .clipped()
+    }
+}
+
+struct WideRow: View {
+    let title: String
+    let items: [EmbyItem]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.title3).bold()
+                .foregroundStyle(Color(UIColor.label))
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(items) { item in
+                        NavigationLink(value: item) {
+                            WideCard(item: item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+/// Apple TV "Up Next" style wide card: 16:9 backdrop, progress along the
+/// bottom edge, title and remaining-time line underneath.
+struct WideCard: View {
+    @EnvironmentObject var client: EmbyClient
+    let item: EmbyItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .bottomLeading) {
+                if let url = client.backdropURL(item, maxWidth: 640) {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Color(UIColor.label).opacity(0.10)
+                        }
+                    }
+                } else {
+                    Color(UIColor.label).opacity(0.10)
+                }
+                if let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
+                            Rectangle().fill(Color.red)
+                                .frame(width: geo.size.width * CGFloat(pct) / 100, height: 4)
+                        }
+                    }
+                    .frame(height: 4)
+                }
+            }
+            .frame(width: 272, height: 153)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(item.SeriesName ?? item.Name)
+                .font(.subheadline).bold()
+                .foregroundStyle(Color(UIColor.label))
+                .lineLimit(1)
+                .frame(width: 272, alignment: .leading)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundColor(Color(UIColor.label).opacity(0.6))
+                .lineLimit(1)
+                .frame(width: 272, alignment: .leading)
+        }
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if item.type == "Episode" {
+            if let s = item.ParentIndexNumber, let e = item.IndexNumber {
+                parts.append("第\(s)季第\(e)集")
+            }
+            if item.SeriesName != nil {
+                parts.append(item.Name)
+            }
+        } else if let y = item.ProductionYear {
+            parts.append(String(y))
+        }
+        if let total = item.RunTimeTicks, total > 0, item.resumeTicks > 0 {
+            let remain = max(1, Int((total - item.resumeTicks) / 10_000_000 / 60))
+            parts.append("还剩 \(remain) 分钟")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -309,14 +420,14 @@ struct PosterRow: View {
             HStack {
                 Text(title)
                     .font(.title3).bold()
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
                 Spacer()
                 NavigationLink {
                     PosterGridView(title: gridTitle, loader: loader)
                 } label: {
                     Text("查看全部")
                         .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.75))
+                        .foregroundColor(Color(UIColor.label).opacity(0.75))
                 }
             }
             .padding(.horizontal)
@@ -432,15 +543,15 @@ struct PosterCell: View {
                         case .success(let img):
                             img.resizable().scaledToFill()
                         default:
-                            Color.white.opacity(0.12)
+                            Color(UIColor.label).opacity(0.12)
                         }
                     }
                     .frame(width: 110, height: 165)
                     .clipped()
                 } else {
-                    Color.white.opacity(0.12)
+                    Color(UIColor.label).opacity(0.12)
                         .frame(width: 110, height: 165)
-                        .overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.6)))
+                        .overlay(Image(systemName: "film").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
                 if let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     GeometryReader { geo in
@@ -453,15 +564,14 @@ struct PosterCell: View {
                     .frame(height: 4)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
             Text(item.Name)
-                .font(.caption)
-                .foregroundStyle(.white)
+                .font(.subheadline)
+                .foregroundStyle(Color(UIColor.label))
                 .lineLimit(2)
                 .frame(width: 110, alignment: .leading)
             if let y = item.ProductionYear {
-                Text(String(y)).font(.caption2).foregroundColor(.white.opacity(0.65))
+                Text(String(y)).font(.caption2).foregroundColor(Color(UIColor.label).opacity(0.65))
             }
         }
     }
@@ -541,14 +651,14 @@ struct DetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    VStack(alignment: .leading, spacing: 18) {
-                        infoRow
+                    VStack(alignment: .leading, spacing: 22) {
                         playBlock
                         overviewBlock
-                        castBlock
                         if isSeries {
                             episodesBlock
                         }
+                        castBlock
+                        infoList
                     }
                     .padding(.horizontal)
                     .padding(.top, 16)
@@ -575,74 +685,33 @@ struct DetailView: View {
     private var header: some View {
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: 380)
+            .frame(height: 460)
             .overlay { backdropImage }
             .overlay {
-                LinearGradient(colors: [.clear, .black.opacity(0.30), .black.opacity(0.75)],
+                LinearGradient(colors: [.clear, .black.opacity(0.30), Color(UIColor.systemBackground)],
                                startPoint: .top, endPoint: .bottom)
             }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let genres = current.Genres, !genres.isEmpty {
+                        Text(genres.prefix(3).joined(separator: " · "))
+                            .font(.caption).bold()
+                            .foregroundColor(.white.opacity(0.75))
+                    }
+                    Text(current.Name)
+                        .font(.largeTitle).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                    if !metaParts.isEmpty {
+                        Text(metaParts.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
             .clipped()
-    }
-
-    /// Info head under the banner (official-Emby style): small poster on
-    /// the left; title, meta line and genre chips on the right.
-    private var infoRow: some View {
-        HStack(alignment: .top, spacing: 14) {
-            infoPoster
-            VStack(alignment: .leading, spacing: 7) {
-                Text(current.Name)
-                    .font(.title3).bold()
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                if !metaParts.isEmpty {
-                    Text(metaParts.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.85))
-                }
-                if let genres = current.Genres, !genres.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(genres, id: \.self) { g in
-                                Text(g)
-                                    .font(.caption)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .glassChip()
-                            }
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private var infoPoster: some View {
-        Group {
-            if let url = client.imageURL(current, maxHeight: 420) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        infoPosterPlaceholder
-                    }
-                }
-            } else {
-                infoPosterPlaceholder
-            }
-        }
-        .frame(width: 92, height: 138)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var infoPosterPlaceholder: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.10))
-            .overlay(
-                Image(systemName: "film")
-                    .foregroundColor(.white.opacity(0.5))
-            )
     }
 
     private var backdropImage: some View {
@@ -652,11 +721,11 @@ struct DetailView: View {
                     if let img = phase.image {
                         img.resizable().scaledToFill()
                     } else {
-                        Color.white.opacity(0.08)
+                        Color(UIColor.label).opacity(0.08)
                     }
                 }
             } else {
-                Color.white.opacity(0.08)
+                Color(UIColor.label).opacity(0.08)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -715,7 +784,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 9) {
                 if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.25))
+                        Capsule().fill(Color(UIColor.label).opacity(0.25))
                         Capsule().fill(Color.red)
                             .scaleEffect(x: min(1, CGFloat(target.resumeTicks) / CGFloat(total)), y: 1, anchor: .leading)
                     }
@@ -727,10 +796,13 @@ struct DetailView: View {
                 } label: {
                     Label(playLabel(target), systemImage: "play.fill")
                         .font(.headline)
+                        .foregroundColor(Color(UIColor.systemBackground))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.label))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.plain)
             }
         }
     }
@@ -755,11 +827,11 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("简介")
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(UIColor.label))
             if let ov = current.Overview, !ov.isEmpty {
                 Text(ov)
                     .font(.body)
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(Color(UIColor.label).opacity(0.92))
                     .lineLimit(overviewExpanded ? nil : 4)
                 Button(overviewExpanded ? "收起" : "展开") {
                     overviewExpanded.toggle()
@@ -768,12 +840,10 @@ struct DetailView: View {
             } else {
                 Text("暂无简介")
                     .font(.body)
-                    .foregroundColor(.white.opacity(0.5))
+                    .foregroundColor(Color(UIColor.label).opacity(0.5))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassCard(cornerRadius: 16)
     }
 
     // MARK: cast
@@ -805,7 +875,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("演职人员")
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(cast) { person in
@@ -834,7 +904,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("剧集")
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
                 if seasonNumbers.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -844,10 +914,10 @@ struct DetailView: View {
                                 } label: {
                                     Text("第\(s)季")
                                         .font(.subheadline).bold()
-                                        .foregroundStyle(selectedSeason == s ? .black : .white)
+                                        .foregroundStyle(selectedSeason == s ? Color(UIColor.systemBackground) : Color(UIColor.label))
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 7)
-                                        .background(selectedSeason == s ? Color.white : Color.white.opacity(0.14))
+                                        .background(selectedSeason == s ? Color(UIColor.label) : Color(UIColor.label).opacity(0.14))
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -855,13 +925,47 @@ struct DetailView: View {
                         }
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(shownEpisodes) { ep in
-                            NavigationLink(value: ep) {
-                                EpisodeCard(episode: ep)
-                            }
-                            .buttonStyle(.plain)
+                VStack(spacing: 14) {
+                    ForEach(shownEpisodes) { ep in
+                        NavigationLink(value: ep) {
+                            EpisodeRow(episode: ep)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: information list (Apple TV style)
+
+    @ViewBuilder
+    private var infoList: some View {
+        let rows: [(String, String)] = [
+            ("类型", (current.Genres ?? []).joined(separator: "、")),
+            ("年份", current.ProductionYear.map(String.init) ?? ""),
+            ("时长", current.RunTimeTicks.map { formatDuration($0) } ?? ""),
+            ("评分", current.CommunityRating.map { String(format: "%.1f", $0) } ?? ""),
+            ("画质", qualityText ?? "")
+        ].filter { !$0.1.isEmpty }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("资料")
+                    .font(.headline)
+                    .foregroundStyle(Color(UIColor.label))
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                        HStack {
+                            Text(row.0)
+                                .foregroundColor(Color(UIColor.label).opacity(0.55))
+                            Spacer()
+                            Text(row.1)
+                                .foregroundStyle(Color(UIColor.label))
+                        }
+                        .font(.subheadline)
+                        .padding(.vertical, 8)
+                        if i < rows.count - 1 {
+                            Divider()
                         }
                     }
                 }
@@ -911,7 +1015,7 @@ struct PersonCell: View {
     let person: EmbyPerson
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             Group {
                 if let url = client.personImageURL(person) {
                     AsyncImage(url: url) { phase in
@@ -926,29 +1030,29 @@ struct PersonCell: View {
                     placeholder
                 }
             }
-            .frame(width: 64, height: 64)
+            .frame(width: 76, height: 76)
             .clipShape(Circle())
             Text(person.Name ?? "")
                 .font(.caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(UIColor.label))
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
-                .frame(width: 74)
+                .frame(width: 84)
             Text(person.type == "Director" ? "导演" : (person.type == "GuestStar" ? "客串" : (person.Role ?? person.type ?? "")))
                 .font(.caption2)
-                .foregroundColor(.white.opacity(0.6))
+                .foregroundColor(Color(UIColor.label).opacity(0.6))
                 .lineLimit(1)
-                .frame(width: 74)
+                .frame(width: 84)
         }
     }
 
     private var placeholder: some View {
         Circle()
-            .fill(Color.white.opacity(0.15))
+            .fill(Color(UIColor.label).opacity(0.12))
             .overlay(
                 Text(String((person.Name ?? "?").prefix(1)))
-                    .font(.title3)
-                    .foregroundColor(.white)
+                    .font(.title2)
+                    .foregroundColor(Color(UIColor.label).opacity(0.5))
             )
     }
 }
@@ -966,20 +1070,20 @@ struct EpisodeRow: View {
                         case .success(let img):
                             img.resizable().scaledToFill()
                         default:
-                            Color.white.opacity(0.12)
+                            Color(UIColor.label).opacity(0.12)
                         }
                     }
                 } else {
-                    Color.white.opacity(0.12)
-                        .overlay(Image(systemName: "play.rectangle").foregroundColor(.white.opacity(0.6)))
+                    Color(UIColor.label).opacity(0.12)
+                        .overlay(Image(systemName: "play.rectangle").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
             }
-            .frame(width: 112, height: 63)
+            .frame(width: 128, height: 72)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
                     .lineLimit(2)
                 HStack(spacing: 8) {
                     if let t = episode.RunTimeTicks, t > 0 {
@@ -991,10 +1095,10 @@ struct EpisodeRow: View {
                     }
                 }
                 .font(.caption)
-                .foregroundColor(.white.opacity(0.62))
+                .foregroundColor(Color(UIColor.label).opacity(0.62))
                 if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.25)).frame(width: 110, height: 3)
+                        Capsule().fill(Color(UIColor.label).opacity(0.25)).frame(width: 110, height: 3)
                         Capsule().fill(Color.red).frame(width: 110 * CGFloat(pct) / 100, height: 3)
                     }
                 }
@@ -1005,8 +1109,6 @@ struct EpisodeRow: View {
                     .foregroundColor(.green)
             }
         }
-        .padding(10)
-        .glassCard(cornerRadius: 14)
     }
 
     private var title: String {
@@ -1030,12 +1132,12 @@ struct EpisodeCard: View {
                         case .success(let img):
                             img.resizable().scaledToFill()
                         default:
-                            Color.white.opacity(0.12)
+                            Color(UIColor.label).opacity(0.12)
                         }
                     }
                 } else {
-                    Color.white.opacity(0.12)
-                        .overlay(Image(systemName: "play.rectangle").foregroundColor(.white.opacity(0.6)))
+                    Color(UIColor.label).opacity(0.12)
+                        .overlay(Image(systemName: "play.rectangle").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
             }
             .frame(width: 208, height: 117)
@@ -1050,14 +1152,14 @@ struct EpisodeCard: View {
             .overlay(alignment: .bottom) {
                 if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     ZStack(alignment: .leading) {
-                        Rectangle().fill(Color.white.opacity(0.3)).frame(height: 3)
+                        Rectangle().fill(Color(UIColor.label).opacity(0.3)).frame(height: 3)
                         Rectangle().fill(Color.red).frame(width: 208 * CGFloat(pct) / 100, height: 3)
                     }
                 }
             }
             Text(title)
                 .font(.subheadline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(UIColor.label))
                 .lineLimit(2)
                 .frame(width: 208, alignment: .leading)
             HStack(spacing: 8) {
@@ -1070,7 +1172,7 @@ struct EpisodeCard: View {
                 }
             }
             .font(.caption)
-            .foregroundColor(.white.opacity(0.62))
+            .foregroundColor(Color(UIColor.label).opacity(0.62))
         }
     }
 
@@ -1112,7 +1214,7 @@ struct SearchView: View {
         .onSubmit(of: .search) {
             Task { await doSearch() }
         }
-        .overlay { if busy { ProgressView().tint(.white) } }
+        .overlay { if busy { ProgressView().tint(Color(UIColor.label)) } }
     }
 
     private func doSearch() async {
@@ -1150,14 +1252,14 @@ struct LibrariesView: View {
                             HStack(spacing: 14) {
                                 Image(systemName: icon(for: v))
                                     .font(.title3)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color(UIColor.label))
                                     .frame(width: 30)
                                 Text(v.Name)
                                     .font(.headline)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color(UIColor.label))
                                 Spacer()
                                 Image(systemName: "chevron.right")
-                                    .foregroundColor(.white.opacity(0.5))
+                                    .foregroundColor(Color(UIColor.label).opacity(0.5))
                             }
                             .padding(14)
                             .glassCard(cornerRadius: 14)
@@ -1208,7 +1310,7 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.4")
+                    settingRow(title: "版本", value: "2.5")
                     tmdbRow
                     Button {
                         confirmLogout = true
@@ -1236,10 +1338,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("TMDB 演員數據")
-                    .foregroundColor(.white.opacity(0.65))
+                    .foregroundColor(Color(UIColor.label).opacity(0.65))
                 Spacer()
                 Text(tmdbKey.isEmpty ? "未填密鑰" : "已啟用")
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(UIColor.label))
             }
             TextField("貼上 TMDB API 密鑰 (v3)", text: $tmdbDraft)
                 .textFieldStyle(.roundedBorder)
@@ -1248,7 +1350,7 @@ struct SettingsView: View {
             HStack(alignment: .bottom) {
                 Text("演員表由 App 自己去 TMDB 查（Emby 伺服器沒有演員數據）。密鑰免費：themoviedb.org 註冊後，頭像 → 設定 → API 裡建立。")
                     .font(.caption2)
-                    .foregroundColor(.white.opacity(0.55))
+                    .foregroundColor(Color(UIColor.label).opacity(0.55))
                 Spacer()
                 Button("保存") {
                     tmdbKey = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1264,10 +1366,10 @@ struct SettingsView: View {
     private func settingRow(title: String, value: String) -> some View {
         HStack {
             Text(title)
-                .foregroundColor(.white.opacity(0.65))
+                .foregroundColor(Color(UIColor.label).opacity(0.65))
             Spacer()
             Text(value)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(UIColor.label))
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
