@@ -62,6 +62,8 @@ struct PlayerScreen: View {
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
     @State private var showMore = false
+    // 0 适应（等比完整）/ 1 填充（等比铺满裁切）/ 2 拉伸（铺满变形），点按钮循环切换
+    @AppStorage("video_scale_mode") private var scaleMode = 0
     @State private var showSubtitles = false
     @State private var showSubtitleSettings = false
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
@@ -221,9 +223,11 @@ struct PlayerScreen: View {
             // changed - the real cause of "tap the blank area and the
             // controls won't hide" all along. Hit testing follows
             // visibility so hidden controls can't eat player taps.
+            // 面板打开时自动隐藏其余播放控件（他 2026-11-30 圈图指出：
+            // 选集面板开着时中央按钮、进度条还透出来）
             chrome
-                .opacity(showControls ? 1 : 0)
-                .allowsHitTesting(showControls)
+                .opacity(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore ? 1 : 0)
+                .allowsHitTesting(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore)
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             if showEpisodes {
                 episodePanel
@@ -274,6 +278,7 @@ struct PlayerScreen: View {
             setupReporting()
             refreshBadges(for: currentItem)
             systemVolume = AVAudioSession.sharedInstance().outputVolume
+            applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
         .onReceive(progressTimer) { _ in reportProgress() }
@@ -409,6 +414,7 @@ struct PlayerScreen: View {
                 HStack(spacing: 2) {
                     audioMenu
                     subtitleMenu
+                    scaleMenu
                     moreMenu
                 }
                 .padding(.horizontal, 5)
@@ -533,7 +539,7 @@ struct PlayerScreen: View {
                         Text("倍速")
                             .font(.caption).bold()
                             .foregroundColor(.white.opacity(0.55))
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
                                 Button {
                                     rate = Float(r)
@@ -542,8 +548,10 @@ struct PlayerScreen: View {
                                 } label: {
                                     Text(rateText(r) + "×")
                                         .font(.caption).bold()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.65)
                                         .foregroundColor(Float(r) == rate ? .black : .white)
-                                        .padding(.horizontal, 10)
+                                        .padding(.horizontal, 9)
                                         .padding(.vertical, 8)
                                         .background(Float(r) == rate ? Color.white : Color.white.opacity(0.14))
                                         .clipShape(Capsule())
@@ -576,6 +584,31 @@ struct PlayerScreen: View {
                 .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
+        }
+    }
+
+    private var scaleMenu: some View {
+        Button {
+            scaleMode = (scaleMode + 1) % 3
+            applyScaleMode()
+            PLog.add("画面模式切换=\(scaleMode)")
+            pokeControls()
+        } label: {
+            Image(systemName: "aspectratio")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func applyScaleMode() {
+        let p = coordinator.playerLayer?.player
+        switch scaleMode {
+        case 1: p?.contentMode = .scaleAspectFill
+        case 2: p?.contentMode = .scaleToFill
+        default: p?.contentMode = .scaleAspectFit
         }
     }
 
@@ -879,8 +912,10 @@ struct PlayerScreen: View {
         } label: {
             Text(label)
                 .font(.caption).bold()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundColor(subFontSize == size ? .black : .white)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 9)
                 .background(subFontSize == size ? Color.white : Color.white.opacity(0.14))
                 .clipShape(Capsule())
@@ -1119,6 +1154,7 @@ struct PlayerScreen: View {
                 .frame(width: geo.size.width < 600 ? geo.size.width * 0.94 : min(max(geo.size.width * 0.56, 420), 620))
                 .frame(maxHeight: .infinity)
                 .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -1132,6 +1168,7 @@ struct PlayerScreen: View {
             HStack(spacing: 12) {
                 episodeThumb(ep)
                 VStack(alignment: .leading, spacing: 3) {
+                    // 文字列吃掉剩余宽度，右侧徽章不许被挤出面板（他 2026-11-30 指出「播放中」超出面板右缘）
                     Text(episodeRowTitle(ep))
                         .font(.subheadline).bold()
                         .foregroundColor(.white)
@@ -1148,11 +1185,14 @@ struct PlayerScreen: View {
                             .lineLimit(2)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer()
                 if isCurrent {
                     Text("播放中")
                         .font(.caption2).bold()
                         .foregroundColor(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.red)
@@ -1583,6 +1623,7 @@ struct PlayerScreen: View {
     private func refreshStatus() {
         now = Date()
         batteryLevel = UIDevice.current.batteryLevel
+        applyScaleMode()
         if let info = coordinator.playerLayer?.player.dynamicInfo {
             let bytes = Int64(info.bytesRead)
             if let last = lastBytesRead, bytes >= last {
