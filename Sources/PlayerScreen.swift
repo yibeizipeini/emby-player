@@ -606,6 +606,24 @@ struct PlayerScreen: View {
         }
     }
 
+    private var overviewSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(currentItem.Overview ?? "")
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("简介")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showOverview = false }
+                }
+            }
+        }
+    }
+
     private var audioMenu: some View {
         Menu {
             if audioTracks.isEmpty {
