@@ -1023,15 +1023,51 @@ struct DetailView: View {
                 .font(.headline)
                 .foregroundStyle(Color(UIColor.label))
             if let ov = current.Overview, !ov.isEmpty {
-                Text(ov)
-                    .font(.body)
-                    .foregroundStyle(Color(UIColor.label).opacity(0.92))
-                    .lineSpacing(4)
-                    .lineLimit(overviewExpanded ? nil : 4)
-                Button(overviewExpanded ? "收起" : "展开") {
-                    overviewExpanded.toggle()
+                let collapsible = ov.count > 110
+                ZStack(alignment: .bottom) {
+                    Text(ov)
+                        .font(.body)
+                        .foregroundStyle(Color(UIColor.label).opacity(0.92))
+                        .lineSpacing(4)
+                        .lineLimit(overviewExpanded ? nil : 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if collapsible && !overviewExpanded {
+                        LinearGradient(
+                            colors: [Color(UIColor.systemBackground).opacity(0),
+                                     Color(UIColor.systemBackground)],
+                            startPoint: .top, endPoint: .bottom)
+                            .frame(height: 26)
+                            .allowsHitTesting(false)
+                    }
                 }
-                .font(.caption)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if collapsible {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            overviewExpanded.toggle()
+                        }
+                    }
+                }
+                if collapsible {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            overviewExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(overviewExpanded ? "收起" : "展开")
+                            Image(systemName: overviewExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .font(.caption).bold()
+                        .foregroundColor(Color(UIColor.label).opacity(0.75))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(UIColor.label).opacity(0.08))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             } else {
                 Text("暂无简介")
                     .font(.body)
@@ -1859,7 +1895,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.17")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.18")
                     }
                     .glassCard(cornerRadius: 14)
 

@@ -60,6 +60,9 @@ struct PlayerScreen: View {
     @State private var systemVolume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var isVolumeDragging = false
     @State private var showOverview = false
+    @State private var currentItem: EmbyItem
+    @State private var showEpisodes = false
+    @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
     @State private var rate: Float = 1.0
     @State private var audioTracks: [MediaPlayerTrack] = []
@@ -75,6 +78,7 @@ struct PlayerScreen: View {
 
     init(item: EmbyItem) {
         self.item = item
+        _currentItem = State(initialValue: item)
         // Use the FFmpeg-based player as the primary engine so every container
         // and codec (mkv, ass subtitles, ...) plays locally without transcoding.
         KSOptions.firstPlayerType = KSMEPlayer.self
@@ -83,7 +87,7 @@ struct PlayerScreen: View {
     private var options: KSOptions {
         let o = KSOptions()
         // Resume where the user left off; KSPlayer seeks inside the file itself.
-        o.startPlayTime = Double(item.resumeTicks) / 10_000_000
+        o.startPlayTime = Double(currentItem.resumeTicks) / 10_000_000
         return o
     }
 
@@ -97,8 +101,9 @@ struct PlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             KSVideoPlayer(coordinator: coordinator,
-                          url: client.directStreamURL(item),
+                          url: client.directStreamURL(currentItem),
                           options: options)
+                .id(currentItem.Id)
                 .onStateChanged { _, state in
                     playerState = state
                     PLog.add("播放器状态 \(state)")
@@ -160,7 +165,7 @@ struct PlayerScreen: View {
             }
         }
         .onAppear {
-            PLog.add("进入播放页 item=\(item.Id) type=\(item.type ?? "-")")
+            PLog.add("进入播放页 item=\(currentItem.Id) type=\(currentItem.type)")
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
@@ -174,6 +179,7 @@ struct PlayerScreen: View {
             AppOrientation.set(.portrait, rotateTo: .portrait)
         }
         .sheet(isPresented: $showOverview) { overviewSheet }
+        .sheet(isPresented: $showEpisodes) { episodeSheet }
     }
 
     // MARK: - Liquid-glass chrome
@@ -313,8 +319,8 @@ struct PlayerScreen: View {
         VStack(spacing: 10) {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let sn = item.SeriesName, !sn.isEmpty {
-                        Text(item.Name)
+                    if let sn = currentItem.SeriesName, !sn.isEmpty {
+                        Text(currentItem.Name)
                             .font(.caption).bold()
                             .foregroundColor(.white.opacity(0.75))
                             .lineLimit(1)
@@ -323,7 +329,7 @@ struct PlayerScreen: View {
                             .foregroundColor(.white)
                             .lineLimit(1)
                     } else {
-                        Text(item.Name)
+                        Text(currentItem.Name)
                             .font(.headline).bold()
                             .foregroundColor(.white)
                             .lineLimit(1)
@@ -332,10 +338,13 @@ struct PlayerScreen: View {
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 Spacer()
                 HStack(spacing: 10) {
+                    if currentItem.type == "Episode", currentItem.SeriesId != nil {
+                        episodeButton
+                    }
                     rateMenu
                     audioMenu
                     subtitleMenu
-                    if item.Overview?.isEmpty == false {
+                    if currentItem.Overview?.isEmpty == false {
                         moreMenu
                     }
                 }
@@ -417,7 +426,7 @@ struct PlayerScreen: View {
     private var overviewSheet: some View {
         NavigationStack {
             ScrollView {
-                Text(item.Overview ?? "")
+                Text(currentItem.Overview ?? "")
                     .font(.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
@@ -522,6 +531,157 @@ struct PlayerScreen: View {
                 .frame(width: 34, height: 34)
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
         }
+    }
+
+    // MARK: - Episode picker
+
+    private var episodeButton: some View {
+        Button {
+            openEpisodePicker()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "list.bullet")
+                Text("选集")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openEpisodePicker() {
+        pokeControls()
+        showEpisodes = true
+        if episodes.isEmpty, let sid = currentItem.SeriesId {
+            Task {
+                if let eps = try? await client.fetchEpisodes(seriesId: sid) {
+                    episodes = eps
+                }
+            }
+        }
+    }
+
+    private var seasonGroups: [(season: Int, eps: [EmbyItem])] {
+        let grouped = Dictionary(grouping: episodes) { $0.ParentIndexNumber ?? 1 }
+        return grouped.keys.sorted().map { key in
+            (season: key, eps: (grouped[key] ?? []).sorted { ($0.IndexNumber ?? 0) < ($1.IndexNumber ?? 0) })
+        }
+    }
+
+    private var episodeSheet: some View {
+        NavigationStack {
+            Group {
+                if episodes.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("加载剧集…")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        ForEach(seasonGroups, id: \.season) { group in
+                            Section("第 \(group.season) 季") {
+                                ForEach(group.eps) { ep in
+                                    episodeRow(ep)
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("选集")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showEpisodes = false }
+                }
+            }
+        }
+    }
+
+    private func episodeRow(_ ep: EmbyItem) -> some View {
+        let isCurrent = ep.Id == currentItem.Id
+        return Button {
+            switchEpisode(ep)
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(episodeRowTitle(ep))
+                        .font(.subheadline).bold()
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(episodeRowSub(ep))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if isCurrent {
+                    Text("播放中")
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                } else if ep.UserData?.Played == true {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func episodeRowTitle(_ ep: EmbyItem) -> String {
+        if let n = ep.IndexNumber {
+            return "第\(n)集 · \(ep.Name)"
+        }
+        return ep.Name
+    }
+
+    private func episodeRowSub(_ ep: EmbyItem) -> String {
+        var parts: [String] = []
+        if let ticks = ep.RunTimeTicks, ticks > 0 {
+            parts.append(formatTime(Double(ticks) / 10_000_000))
+        }
+        if ep.UserData?.Played == true {
+            parts.append("已看完")
+        } else if let pct = ep.UserData?.PlayedPercentage, pct > 0 {
+            parts.append("已看 \(Int(pct))%")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func switchEpisode(_ ep: EmbyItem) {
+        showEpisodes = false
+        guard ep.Id != currentItem.Id else { return }
+        PLog.add("选集切换 \(currentItem.Id) -> \(ep.Id) \(ep.Name)")
+        // Report the old episode's stop BEFORE currentItem changes:
+        // reportStopped reads currentItem.
+        reportStopped()
+        let box = progress.box
+        box.seconds = 0
+        box.total = 0
+        box.stoppedReported = false
+        audioTracks = []
+        subtitleTracks = []
+        subtitleInfos = []
+        playerState = .initialized
+        currentTime = 0
+        totalTime = 0
+        sliderValue = 0
+        currentItem = ep
+        setupReporting()
+        pokeControls()
     }
 
     // MARK: - Controls plumbing
@@ -689,7 +849,7 @@ struct PlayerScreen: View {
                 sliderValue = current
             }
         }
-        client.reportPlaying(itemId: item.Id)
+        client.reportPlaying(itemId: currentItem.Id)
     }
 
     private func reportProgress() {
@@ -697,7 +857,7 @@ struct PlayerScreen: View {
             reloadTracks()
         }
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
-        client.reportProgress(itemId: item.Id,
+        client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
                               isPaused: !coordinator.state.isPlaying)
     }
@@ -707,7 +867,7 @@ struct PlayerScreen: View {
         guard !box.stoppedReported else { return }
         box.stoppedReported = true
         let ticks = Int64(max(0, box.seconds) * 10_000_000)
-        client.reportStopped(itemId: item.Id, positionTicks: ticks)
+        client.reportStopped(itemId: currentItem.Id, positionTicks: ticks)
     }
 }
 
