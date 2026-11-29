@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import KSPlayer
 
 /// Reference box for playback position, written by KSPlayer's onPlay callback
@@ -7,6 +8,7 @@ import KSPlayer
 /// progress timer / stop reporting.
 final class PlaybackProgressBox {
     var seconds: Double = 0
+    var total: Double = 0
     var stoppedReported = false
 }
 
@@ -19,6 +21,21 @@ struct PlayerScreen: View {
     @StateObject private var progress = PlaybackProgressBoxWrapper()
     private let progressTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
     private let statusTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    // Custom chrome state: every control is ours, rendered in liquid glass
+    // over the bare KSVideoPlayer (video only, no built-in toolbar).
+    @State private var playerState: KSPlayerState = .initialized
+    @State private var currentTime: Double = 0
+    @State private var totalTime: Double = 0
+    @State private var sliderValue: Double = 0
+    @State private var isSeeking = false
+    @State private var showControls = true
+    @State private var controlsGeneration = 0
+    @State private var rate: Float = 1.0
+    @State private var audioTracks: [MediaPlayerTrack] = []
+    @State private var subtitleTracks: [MediaPlayerTrack] = []
+
+    // Status pill state (network speed / clock / battery).
     @State private var now = Date()
     @State private var batteryLevel: Float = -1
     @State private var netSpeedBps: Int64?
@@ -39,20 +56,47 @@ struct PlayerScreen: View {
         return o
     }
 
+    private var isPlaying: Bool { coordinator.state.isPlaying }
+    private var isBuffering: Bool {
+        playerState == .buffering || playerState == .preparing || playerState == .initialized
+    }
+    private var isEnded: Bool { playerState == .playedToTheEnd }
+
     var body: some View {
-        ZStack(alignment: .top) {
+        ZStack {
             Color.black.ignoresSafeArea()
-            KSVideoPlayerView(coordinator: coordinator,
-                              url: client.directStreamURL(item),
-                              options: options,
-                              title: item.Name)
+            KSVideoPlayer(coordinator: coordinator,
+                          url: client.directStreamURL(item),
+                          options: options)
                 .ignoresSafeArea()
-            HStack {
-                Spacer()
-                statusPill
-                Spacer()
+                .onStateChanged { _, state in
+                    playerState = state
+                    if state == .readyToPlay { reloadTracks() }
+                }
+                .onTapGesture { pokeControls() }
+            if isBuffering && !isEnded {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.4)
             }
-            .padding(.top, 10)
+            if playerState == .error {
+                Text("播放出錯，請返回重試")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .glassEffect(.regular, in: Capsule())
+            }
+            if showControls || !isPlaying {
+                chrome
+                    .transition(.opacity)
+            }
+        }
+        .task(id: controlsGeneration) {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if isPlaying && !isSeeking {
+                withAnimation { showControls = false }
+            }
         }
         .onAppear {
             UIDevice.current.isBatteryMonitoringEnabled = true
@@ -64,7 +108,226 @@ struct PlayerScreen: View {
         .onDisappear { reportStopped() }
     }
 
-    // MARK: status pill (network speed / clock / battery), liquid glass
+    // MARK: - Liquid-glass chrome
+
+    private var chrome: some View {
+        ZStack {
+            VStack {
+                HStack(alignment: .top, spacing: 10) {
+                    Button {
+                        reportStopped()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .glassEffect(.regular, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    Text(item.Name)
+                        .font(.subheadline).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .glassEffect(.regular, in: Capsule())
+                    Spacer()
+                    statusPill
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+            HStack(spacing: 34) {
+                skipButton(icon: "gobackward.15", seconds: -15)
+                Button {
+                    togglePlay()
+                } label: {
+                    Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
+                        .font(.system(size: 30))
+                        .foregroundColor(.white)
+                        .frame(width: 68, height: 68)
+                        .glassEffect(.regular, in: Circle())
+                }
+                .buttonStyle(.plain)
+                skipButton(icon: "goforward.15", seconds: 15)
+            }
+
+            VStack {
+                Spacer()
+                bottomBar
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            Text(formatTime(sliderValue))
+                .font(.caption).bold()
+                .foregroundColor(.white)
+                .frame(width: 54)
+            Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
+                if editing {
+                    isSeeking = true
+                    pokeControls()
+                } else {
+                    seek(to: sliderValue)
+                    isSeeking = false
+                    pokeControls()
+                }
+            }
+            .tint(.white)
+            Text(formatTime(totalTime))
+                .font(.caption).bold()
+                .foregroundColor(.white)
+                .frame(width: 54)
+            rateMenu
+            tracksMenu
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    private var rateMenu: some View {
+        Menu {
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                Button {
+                    rate = Float(r)
+                    coordinator.playerLayer?.player.playbackRate = Float(r)
+                    pokeControls()
+                } label: {
+                    if Float(r) == rate {
+                        Label(rateText(r) + "×", systemImage: "checkmark")
+                    } else {
+                        Text(rateText(r) + "×")
+                    }
+                }
+            }
+        } label: {
+            Text(rateText(Double(rate)) + "×")
+                .font(.subheadline).bold()
+                .foregroundColor(.white)
+                .frame(width: 46, height: 30)
+        }
+    }
+
+    private var tracksMenu: some View {
+        Menu {
+            if !audioTracks.isEmpty {
+                Section("音訊") {
+                    ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
+                        Button {
+                            coordinator.playerLayer?.player.select(track: track)
+                            reloadTracksSoon()
+                        } label: {
+                            if track.isEnabled {
+                                Label(track.name, systemImage: "checkmark")
+                            } else {
+                                Text(track.name)
+                            }
+                        }
+                    }
+                }
+            }
+            if !subtitleTracks.isEmpty {
+                Section("字幕") {
+                    ForEach(Array(subtitleTracks.enumerated()), id: \.offset) { _, track in
+                        Button {
+                            coordinator.playerLayer?.player.select(track: track)
+                            reloadTracksSoon()
+                        } label: {
+                            if track.isEnabled {
+                                Label(track.name, systemImage: "checkmark")
+                            } else {
+                                Text(track.name)
+                            }
+                        }
+                    }
+                }
+            }
+            if audioTracks.isEmpty && subtitleTracks.isEmpty {
+                Button("無可選音軌/字幕") {}
+                    .disabled(true)
+            }
+        } label: {
+            Image(systemName: "captions.bubble")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 38, height: 30)
+        }
+    }
+
+    // MARK: - Controls plumbing
+
+    private func skipButton(icon: String, seconds: Double) -> some View {
+        Button {
+            seek(to: min(max(currentTime + seconds, 0), max(totalTime, 0)))
+            pokeControls()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 22))
+                .foregroundColor(.white)
+                .frame(width: 52, height: 52)
+                .glassEffect(.regular, in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func togglePlay() {
+        if isEnded {
+            seek(to: 0)
+            coordinator.playerLayer?.play()
+        } else if isPlaying {
+            coordinator.playerLayer?.pause()
+        } else {
+            coordinator.playerLayer?.play()
+        }
+        pokeControls()
+    }
+
+    private func seek(to time: Double) {
+        coordinator.playerLayer?.seek(time: time, autoPlay: true) { _ in }
+    }
+
+    private func pokeControls() {
+        withAnimation { showControls = true }
+        controlsGeneration += 1
+    }
+
+    private func reloadTracks() {
+        guard let player = coordinator.playerLayer?.player else { return }
+        audioTracks = player.tracks(mediaType: .audio)
+        subtitleTracks = player.tracks(mediaType: .subtitle)
+    }
+
+    private func reloadTracksSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            reloadTracks()
+        }
+    }
+
+    private func formatTime(_ t: Double) -> String {
+        guard t.isFinite, t > 0 else { return "00:00" }
+        let s = Int(t)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let sec = s % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, sec)
+        }
+        return String(format: "%02d:%02d", m, sec)
+    }
+
+    private func rateText(_ r: Double) -> String {
+        r == floor(r) ? String(Int(r)) : String(r)
+    }
+
+    // MARK: - Status pill (network speed / clock / battery), liquid glass
 
     private var statusPill: some View {
         HStack(spacing: 10) {
@@ -131,15 +394,26 @@ struct PlayerScreen: View {
         }
     }
 
+    // MARK: - Emby playback reporting
+
     private func setupReporting() {
         let box = progress.box
-        coordinator.onPlay = { current, _ in
+        coordinator.onPlay = { current, total in
             box.seconds = current
+            box.total = total
+            currentTime = current
+            totalTime = total
+            if !isSeeking {
+                sliderValue = current
+            }
         }
         client.reportPlaying(itemId: item.Id)
     }
 
     private func reportProgress() {
+        if audioTracks.isEmpty && subtitleTracks.isEmpty {
+            reloadTracks()
+        }
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: item.Id,
                               positionTicks: ticks,

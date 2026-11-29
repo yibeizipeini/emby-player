@@ -46,7 +46,7 @@ struct EmbyItem: Decodable, Identifiable {
     var id: String { Id }
 
     enum CodingKeys: String, CodingKey {
-        case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName
+        case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName, SeriesId
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
         case People, Genres, CommunityRating, DateCreated, BackdropImageTags
         case CollectionType
@@ -57,6 +57,7 @@ struct EmbyItem: Decodable, Identifiable {
     let RunTimeTicks: Int64?
     let SeriesName: String?
     let SeasonName: String?
+    let SeriesId: String?
     let IndexNumber: Int?
     let ParentIndexNumber: Int?
     let ProductionYear: Int?
@@ -88,6 +89,10 @@ final class EmbyClient: ObservableObject {
     @Published var token: String = UserDefaults.standard.string(forKey: "emby_token") ?? ""
     @Published var userId: String = UserDefaults.standard.string(forKey: "emby_userid") ?? ""
     @Published var username: String = UserDefaults.standard.string(forKey: "emby_username") ?? ""
+
+    /// Diagnostic note from the last people fetch: what each endpoint
+    /// actually answered, shown in the UI when the cast row stays empty.
+    @Published var lastPeopleDiag: String = ""
 
     /// API base actually in use (server + optional "/emby"), decided at login.
     private(set) var base: String = UserDefaults.standard.string(forKey: "emby_base") ?? ""
@@ -207,43 +212,68 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(EmbyItem.self, from: data)
     }
 
-    /// People-only fetch with its own tolerant decode, so a bad field
-    /// elsewhere in the full item payload cannot take the cast row down.
-    /// People fetch parsed with JSONSerialization on purpose: strict
-    /// Decodable fails the whole cast when one person's field has an
-    /// unexpected type (e.g. a numeric Id), which is exactly what some
-    /// servers return. This parser tolerates per-field type surprises.
+    /// People-only fetch, tried through several endpoint shapes and parsed
+    /// with JSONSerialization on purpose (strict Decodable fails the whole
+    /// cast when one person's field has an unexpected type). The first
+    /// attempt goes through the list endpoint with an Ids filter, the same
+    /// route shape the library lists use. Every attempt records a short
+    /// diagnostic note so an empty cast can be traced to what the server
+    /// actually answered.
     func fetchPeople(id: String) async -> [EmbyPerson] {
-        let paths = [
-            "/Users/\(userId)/Items/\(id)?Fields=People&EnableUserData=true",
-            "/Users/\(userId)/Items/\(id)"
+        let attempts: [(label: String, path: String, viaList: Bool)] = [
+            ("列表", "/Users/\(userId)/Items?Ids=\(id)&Fields=People,Overview&EnableUserData=true", true),
+            ("詳情A", "/Users/\(userId)/Items/\(id)?Fields=People&EnableUserData=true", false),
+            ("詳情B", "/Users/\(userId)/Items/\(id)", false),
+            ("詳情C", "/Items/\(id)?UserId=\(userId)&Fields=People", false)
         ]
-        for path in paths {
-            guard let (data, _) = try? await URLSession.shared.data(for: makeRequest(path: path)),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let arr = obj["People"] as? [[String: Any]], !arr.isEmpty else {
-                continue
-            }
-            let people = arr.compactMap { d -> EmbyPerson? in
-                let pid: String?
-                if let str = d["Id"] as? String {
-                    pid = str
-                } else if let num = d["Id"] as? NSNumber {
-                    pid = num.stringValue
-                } else {
-                    pid = nil
-                }
-                return EmbyPerson(id: pid,
-                                  name: d["Name"] as? String,
-                                  role: d["Role"] as? String,
-                                  type: d["Type"] as? String,
-                                  primaryImageTag: d["PrimaryImageTag"] as? String)
-            }
+        var notes: [String] = []
+        for att in attempts {
+            let (people, note) = await fetchPeopleAttempt(path: att.path, viaList: att.viaList)
+            notes.append("\(att.label)：\(note)")
             if !people.isEmpty {
+                lastPeopleDiag = notes.joined(separator: "；")
                 return people
             }
         }
+        lastPeopleDiag = notes.joined(separator: "；")
         return []
+    }
+
+    private func fetchPeopleAttempt(path: String, viaList: Bool) async -> ([EmbyPerson], String) {
+        guard let (data, resp) = try? await URLSession.shared.data(for: makeRequest(path: path)) else {
+            return ([], "請求失敗")
+        }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([], "HTTP \(status) 非JSON（\(data.count)字節）")
+        }
+        var itemObj = obj
+        if viaList {
+            guard let items = obj["Items"] as? [[String: Any]], let first = items.first else {
+                return ([], "HTTP \(status) 列表無此條目")
+            }
+            itemObj = first
+        }
+        guard let arr = itemObj["People"] as? [[String: Any]] else {
+            let keys = itemObj.keys.sorted().prefix(8).joined(separator: ",")
+            return ([], "HTTP \(status) 無People欄位（鍵：\(keys)）")
+        }
+        let people = arr.compactMap { d -> EmbyPerson? in
+            let pid: String?
+            if let str = d["Id"] as? String {
+                pid = str
+            } else if let num = d["Id"] as? NSNumber {
+                pid = num.stringValue
+            } else {
+                pid = nil
+            }
+            return EmbyPerson(id: pid,
+                              name: d["Name"] as? String,
+                              role: d["Role"] as? String,
+                              type: d["Type"] as? String,
+                              primaryImageTag: d["PrimaryImageTag"] as? String)
+        }
+        return (people, "HTTP \(status) People \(arr.count) 條")
     }
 
     // MARK: - Home rows

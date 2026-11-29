@@ -117,7 +117,10 @@ struct ItemDestination: View {
     let item: EmbyItem
 
     var body: some View {
+        // One identity per item: without it SwiftUI can hand a recycled
+        // detail view (with the previous title's @State) to a new push.
         DetailView(item: item)
+            .id(item.Id)
     }
 }
 
@@ -529,13 +532,14 @@ struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
     @State private var detail: EmbyItem?
+    @State private var rootItem: EmbyItem?
     @State private var episodes: [EmbyItem] = []
     @State private var people: [EmbyPerson] = []
     @State private var selectedSeason: Int?
     @State private var overviewExpanded = false
     @State private var playItem: EmbyItem?
 
-    private var current: EmbyItem { detail ?? item }
+    private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
 
     var body: some View {
@@ -545,10 +549,10 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header
                     VStack(alignment: .leading, spacing: 18) {
-                        titleBlock
                         playBlock
                         overviewBlock
                         castBlock
+                        castDiagBlock
                         if isSeries {
                             episodesBlock
                         }
@@ -570,83 +574,42 @@ struct DetailView: View {
 
     // MARK: header: backdrop banner + poster overlay
 
+    // The header is built on a fixed-size clear base with overlays only:
+    // an overlay can never change the layout, so the backdrop's intrinsic
+    // image size (1920 wide) has no way to push the poster row off-screen,
+    // which is what three rounds of GeometryReader/ZStack framing failed
+    // to prevent.
     private var header: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
-                backdropImage
-                LinearGradient(colors: [.clear, .black.opacity(0.45), .black.opacity(0.88)],
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: 430)
+            .overlay { backdropImage }
+            .overlay {
+                LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.88)],
                                startPoint: .top, endPoint: .bottom)
-                HStack(alignment: .bottom, spacing: 12) {
-                    posterThumb
-                    if let r = current.CommunityRating {
-                        Text("★ \(String(format: "%.1f", r))")
-                            .font(.subheadline).bold()
-                            .foregroundColor(.yellow)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .glassChip()
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal)
-                .padding(.bottom, 12)
             }
-            .frame(width: geo.size.width, height: 300)
+            .overlay(alignment: .bottomLeading) {
+                headerInfo
+                    .padding(.horizontal)
+                    .padding(.bottom, 16)
+            }
             .clipped()
-        }
-        .frame(height: 300)
     }
 
-    private var backdropImage: some View {
-        Group {
-            if let url = client.backdropURL(current, maxWidth: 1920) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Color.white.opacity(0.08)
-                    }
-                }
-            } else {
-                Color.white.opacity(0.08)
-            }
-        }
-        .frame(height: 300)
-        .frame(maxWidth: .infinity)
-        .clipped()
-    }
-
-    private var posterThumb: some View {
-        Group {
-            if let url = client.imageURL(current, maxHeight: 600) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Color.white.opacity(0.12)
-                    }
-                }
-            } else {
-                Color.white.opacity(0.12)
-                    .overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.6)))
-            }
-        }
-        .frame(width: 104, height: 156)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .shadow(color: .black.opacity(0.55), radius: 10, x: 0, y: 5)
-    }
-
-    // MARK: title + meta + genres
-
-    private var titleBlock: some View {
+    /// Rex-style immersive header text: the title sits on the artwork
+    /// itself, with the meta line and genre chips under it.
+    private var headerInfo: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(current.Name)
-                .font(.title).bold()
+                .font(.system(size: 33, weight: .bold))
                 .foregroundStyle(.white)
+                .lineLimit(2)
+                .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 2)
             if !metaParts.isEmpty {
                 Text(metaParts.joined(separator: " · "))
                     .font(.subheadline)
-                    .foregroundColor(.white.opacity(0.72))
+                    .foregroundColor(.white.opacity(0.88))
+                    .shadow(color: .black.opacity(0.45), radius: 6, x: 0, y: 1)
             }
             if let genres = current.Genres, !genres.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -664,6 +627,26 @@ struct DetailView: View {
             }
         }
     }
+
+    private var backdropImage: some View {
+        Group {
+            if let url = client.backdropURL(current, maxWidth: 1920) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+            } else {
+                Color.white.opacity(0.08)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    // MARK: meta line (year / duration / rating / quality)
 
     private var metaParts: [String] {
         var parts: [String] = []
@@ -828,6 +811,19 @@ struct DetailView: View {
         return episodes.filter { $0.ParentIndexNumber == s }
     }
 
+    /// Shown only when the cast row is empty: what the server actually
+    /// answered for each people endpoint, so an empty cast is traceable
+    /// instead of a silent blank.
+    @ViewBuilder
+    private var castDiagBlock: some View {
+        if people.isEmpty && !client.lastPeopleDiag.isEmpty {
+            Text("演員數據診斷：" + client.lastPeopleDiag)
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.55))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     @ViewBuilder
     private var episodesBlock: some View {
         if !episodes.isEmpty {
@@ -860,6 +856,7 @@ struct DetailView: View {
                         ForEach(shownEpisodes) { ep in
                             NavigationLink {
                                 DetailView(item: ep)
+                                    .id(ep.Id)
                             } label: {
                                 EpisodeCard(episode: ep)
                             }
@@ -872,16 +869,33 @@ struct DetailView: View {
     }
 
     private func load() async {
-        if let d = try? await client.fetchItemDetail(id: item.Id) {
+        // Reset first: this view must never render a previous title's data.
+        detail = nil
+        rootItem = nil
+        people = []
+        episodes = []
+        selectedSeason = nil
+        overviewExpanded = false
+        // Continue Watching hands us an EPISODE, not the series: resolve to
+        // the series so the tap opens the series page (with its episode
+        // list and resume target), not a bare episode page.
+        var base = item
+        if item.type == "Episode", let sid = item.SeriesId, !sid.isEmpty,
+           let series = try? await client.fetchItemDetail(id: sid) {
+            rootItem = series
+            detail = series
+            base = series
+        }
+        if detail == nil, let d = try? await client.fetchItemDetail(id: base.Id) {
             detail = d
         }
         if let p = current.People, !p.isEmpty {
             people = p
         } else {
-            people = await client.fetchPeople(id: item.Id)
+            people = await client.fetchPeople(id: base.Id)
         }
-        if item.type == "Series" {
-            episodes = (try? await client.fetchEpisodes(seriesId: item.Id)) ?? []
+        if base.type == "Series" {
+            episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
                 if let r = episodes.first(where: { $0.resumeTicks > 0 }), let s = r.ParentIndexNumber {
                     selectedSeason = s
@@ -1195,7 +1209,15 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.2")
+                    settingRow(title: "版本", value: "2.3")
+                    if !client.lastPeopleDiag.isEmpty {
+                        Text("演員診斷：" + client.lastPeopleDiag)
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .glassCard(cornerRadius: 14)
+                    }
                     Button {
                         confirmLogout = true
                     } label: {
