@@ -89,8 +89,10 @@ struct PlayerScreen: View {
             // Taps are handled by a recognizer installed directly on
             // KSPlayer's player view (see setupPlayerTap): every overlay
             // approach loses hit-testing against that UIKit subtree.
-            SubtitleOverlay(model: coordinator.subtitleModel)
+            SubtitleOverlay(model: coordinator.subtitleModel,
+                            bottomPadding: (showControls || !isPlaying) ? 118 : 30)
                 .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.25), value: showControls)
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
@@ -162,77 +164,42 @@ struct PlayerScreen: View {
                     .frame(height: 32)
                     .glassEffect(.regular, in: Capsule())
                     Spacer()
-                    volumeCapsule
                 }
                 Spacer()
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 30) {
-                skipButton(icon: "gobackward.10", seconds: -10)
+            HStack(spacing: 38) {
+                skipButton(icon: "gobackward.15", seconds: -15)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 32))
+                        .font(.system(size: 26))
                         .foregroundColor(.white)
-                        .frame(width: 76, height: 76)
+                        .frame(width: 62, height: 62)
                 }
                 .buttonStyle(.glass)
-                skipButton(icon: "goforward.10", seconds: 10)
+                skipButton(icon: "goforward.15", seconds: 15)
             }
 
             VStack {
                 Spacer()
                 bottomArea
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
         }
-    }
-
-    private var volumeCapsule: some View {
-        HStack(spacing: 6) {
-            VolumeView()
-                .frame(width: 120, height: 26)
-            Image(systemName: "speaker.wave.fill")
-                .font(.caption)
-                .foregroundColor(.white)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .glassEffect(.regular, in: Capsule())
     }
 
     private var bottomArea: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if let sn = item.SeriesName, !sn.isEmpty {
-                        Text(item.Name)
-                            .font(.subheadline).bold()
-                            .foregroundColor(.white.opacity(0.85))
-                            .lineLimit(1)
-                        Text(sn)
-                            .font(.title3).bold()
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                    } else {
-                        Text(item.Name)
-                            .font(.title3).bold()
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer()
-                menusCapsule
-            }
+        VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
-                    .font(.caption2).bold()
+                    .font(.caption).bold()
                     .foregroundColor(.white)
-                    .frame(width: 40)
+                    .frame(width: 42)
                 Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
                     if editing {
                         isSeeking = true
@@ -245,39 +212,43 @@ struct PlayerScreen: View {
                 }
                 .tint(.white)
                 Text("-" + formatTime(max(totalTime - sliderValue, 0)))
-                    .font(.caption2).bold()
+                    .font(.caption).bold()
                     .foregroundColor(.white)
-                    .frame(width: 40)
+                    .frame(width: 42)
             }
-            HStack(spacing: 8) {
-                if let ov = item.Overview, !ov.isEmpty {
-                    Button {
-                        showOverview = true
-                    } label: {
-                        Text("简介")
-                            .font(.subheadline).bold()
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .glassEffect(.regular, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+            HStack(spacing: 4) {
+                Image(systemName: "speaker.fill")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.85))
+                VolumeView()
+                    .frame(width: 96, height: 26)
                 Spacer()
-                statusText
+                rateMenu
+                audioMenu
+                subtitleMenu
+                if item.Overview?.isEmpty == false {
+                    moreMenu
+                }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
     }
 
-    private var menusCapsule: some View {
-        HStack(spacing: 18) {
-            rateMenu
-            audioMenu
-            subtitleMenu
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                showOverview = true
+            } label: {
+                Label("简介", systemImage: "text.alignleft")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 30, height: 30)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
     }
 
     private var overviewSheet: some View {
@@ -314,10 +285,10 @@ struct PlayerScreen: View {
                 }
             }
         } label: {
-            Image(systemName: "gauge.medium")
-                .font(.subheadline)
+            Text(rateText(Double(rate)) + "×")
+                .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
-                .frame(width: 30, height: 30)
+                .frame(minWidth: 34, minHeight: 30)
         }
     }
 
@@ -389,11 +360,12 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 22))
+                .font(.system(size: 23))
                 .foregroundColor(.white)
-                .frame(width: 58, height: 58)
+                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                .frame(width: 46, height: 46)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.plain)
     }
 
     private func togglePlay() {
@@ -589,6 +561,7 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 /// a subtitle track could never show anything.
 struct SubtitleOverlay: View {
     @ObservedObject var model: SubtitleModel
+    var bottomPadding: CGFloat = 92
 
     var body: some View {
         VStack {
@@ -614,7 +587,7 @@ struct SubtitleOverlay: View {
             }
             .padding(.horizontal, 30)
         }
-        .padding(.bottom, 92)
+        .padding(.bottom, bottomPadding)
         .allowsHitTesting(false)
     }
 }
