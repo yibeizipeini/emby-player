@@ -205,7 +205,7 @@ struct HomeView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .always))
-        .frame(height: 430)
+        .frame(height: 540)
     }
 
     @ViewBuilder
@@ -254,7 +254,7 @@ struct HeroCell: View {
     let item: EmbyItem
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack {
             if let url = client.backdropURL(item) {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
@@ -266,55 +266,71 @@ struct HeroCell: View {
             } else {
                 Color.black
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.85)],
-                           startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 8) {
-                if let genres = item.Genres, !genres.isEmpty {
-                    Text(genres.prefix(3).joined(separator: " · "))
-                        .font(.caption).bold()
-                        .foregroundColor(.white.opacity(0.75))
-                }
+            LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.55), Color(UIColor.systemBackground)],
+                           startPoint: .top, endPoint: .bottom)
+            VStack(spacing: 10) {
+                Spacer()
+                Text("最新")
+                    .font(.caption).bold()
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.45))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
                 Text(item.Name)
                     .font(.largeTitle).bold()
                     .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
                     .lineLimit(2)
-                HStack(spacing: 8) {
-                    if let y = item.ProductionYear {
-                        Text(String(y))
-                    }
-                    if let r = item.CommunityRating {
-                        Text("★ \(String(format: "%.1f", r))")
-                    }
-                    if item.type == "Series" {
-                        Text("剧集")
-                    } else if item.type == "Movie" {
-                        Text("电影")
-                    }
+                metaLine
+                if let ov = item.Overview, !ov.isEmpty {
+                    Text(ov)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .padding(.horizontal, 28)
                 }
-                .font(.caption)
-                .foregroundColor(.white.opacity(0.85))
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Label("播放", systemImage: "play.fill")
-                        .font(.subheadline).bold()
+                        .font(.headline)
                         .foregroundColor(.black)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, 44)
+                        .padding(.vertical, 12)
                         .background(Color.white)
                         .clipShape(Capsule())
-                    Image(systemName: "info.circle")
-                        .font(.title3)
+                    Image(systemName: "plus")
+                        .font(.headline)
                         .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
                         .glassEffect(.regular, in: Circle())
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
+                Spacer().frame(height: 26)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 30)
         }
-        .frame(height: 430)
+        .frame(height: 540)
         .frame(maxWidth: .infinity)
         .clipped()
+    }
+
+    private var metaLine: some View {
+        var parts: [String] = [item.type == "Series" ? "剧集" : "电影"]
+        if let genres = item.Genres {
+            parts += genres.prefix(2)
+        }
+        return HStack(spacing: 6) {
+            Text(parts.joined(separator: " · "))
+                .font(.subheadline).bold()
+                .foregroundColor(.white)
+            if let r = item.CommunityRating {
+                Text("★ \(String(format: "%.1f", r))")
+                    .font(.subheadline).bold()
+                    .foregroundColor(.white)
+            }
+        }
     }
 }
 
@@ -324,10 +340,15 @@ struct WideRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.title3).bold()
-                .foregroundStyle(Color(UIColor.label))
-                .padding(.horizontal)
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.title3).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                Image(systemName: "chevron.right")
+                    .font(.subheadline).bold()
+                    .foregroundColor(Color(UIColor.label).opacity(0.5))
+            }
+            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
@@ -374,18 +395,18 @@ struct WideCard: View {
                     .frame(height: 4)
                 }
             }
-            .frame(width: 272, height: 153)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(width: 300, height: 169)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
             Text(item.SeriesName ?? item.Name)
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
                 .lineLimit(1)
-                .frame(width: 272, alignment: .leading)
+                .frame(width: 300, alignment: .leading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.6))
                 .lineLimit(1)
-                .frame(width: 272, alignment: .leading)
+                .frame(width: 300, alignment: .leading)
         }
     }
 
@@ -1310,7 +1331,7 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.5")
+                    settingRow(title: "版本", value: "2.6")
                     tmdbRow
                     Button {
                         confirmLogout = true

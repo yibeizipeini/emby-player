@@ -1,11 +1,20 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import AVKit
+import MediaPlayer
 import KSPlayer
 
 /// Reference box for playback position, written by KSPlayer's onPlay callback
 /// (which fires on the main actor from the layer delegate) and read by the
 /// progress timer / stop reporting.
+/// Target for the tap recognizer installed directly on KSPlayer's
+/// player view; forwards into the SwiftUI view's state.
+final class PlayerTapHandler: NSObject {
+    var onTap: (() -> Void)?
+    @objc func handleTap() { onTap?() }
+}
+
 final class PlaybackProgressBox {
     var seconds: Double = 0
     var total: Double = 0
@@ -30,10 +39,14 @@ struct PlayerScreen: View {
     @State private var sliderValue: Double = 0
     @State private var isSeeking = false
     @State private var showControls = true
+    @State private var showOverview = false
+    @State private var tapHandler = PlayerTapHandler()
+    @State private var playerTapInstalled = false
     @State private var controlsGeneration = 0
     @State private var rate: Float = 1.0
     @State private var audioTracks: [MediaPlayerTrack] = []
     @State private var subtitleTracks: [MediaPlayerTrack] = []
+    @State private var subtitleInfos: [any SubtitleInfo] = []
 
     // Status pill state (network speed / clock / battery).
     @State private var now = Date()
@@ -70,18 +83,14 @@ struct PlayerScreen: View {
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
-                    if state == .readyToPlay { reloadTracks(); disablePlayerGestures() }
+                    if state == .readyToPlay { reloadTracks(); setupPlayerTap() }
                 }
                 .ignoresSafeArea()
-            // Tap catcher above the video, present only while the chrome is
-            // hidden: KSPlayer's player view carries its own full-screen tap
-            // recognizer (on its controllerView) that swallows every tap,
-            // and a purely drawn SwiftUI layer cannot win hit-testing
-            // against that real UIKit subview. A real UIView catcher can.
-            if !showControls && isPlaying {
-                TapCatcherView { toggleControls() }
-                    .ignoresSafeArea()
-            }
+            // Taps are handled by a recognizer installed directly on
+            // KSPlayer's player view (see setupPlayerTap): every overlay
+            // approach loses hit-testing against that UIKit subtree.
+            SubtitleOverlay(model: coordinator.subtitleModel)
+                .ignoresSafeArea()
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
@@ -114,13 +123,25 @@ struct PlayerScreen: View {
         .onReceive(progressTimer) { _ in reportProgress() }
         .onReceive(statusTimer) { _ in refreshStatus() }
         .onDisappear { reportStopped() }
+        .sheet(isPresented: $showOverview) { overviewSheet }
     }
 
     // MARK: - Liquid-glass chrome
 
     private var chrome: some View {
-        GlassEffectContainer(spacing: 16) {
         ZStack {
+            VStack {
+                LinearGradient(colors: [.black.opacity(0.40), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 100)
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.50)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 180)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
             VStack {
                 HStack(alignment: .top, spacing: 10) {
                     Button {
@@ -128,59 +149,90 @@ struct PlayerScreen: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.headline)
+                            .font(.subheadline)
                             .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 32, height: 32)
                     }
                     .buttonStyle(.glass)
+                    HStack {
+                        AirPlayButton()
+                            .frame(width: 26, height: 26)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .glassEffect(.regular, in: Capsule())
                     Spacer()
-                    statusPill
+                    volumeCapsule
                 }
                 Spacer()
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 34) {
-                skipButton(icon: "gobackward.15", seconds: -15)
+            HStack(spacing: 30) {
+                skipButton(icon: "gobackward.10", seconds: -10)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 30))
+                        .font(.system(size: 32))
                         .foregroundColor(.white)
-                        .frame(width: 68, height: 68)
+                        .frame(width: 76, height: 76)
                 }
                 .buttonStyle(.glass)
-                skipButton(icon: "goforward.15", seconds: 15)
+                skipButton(icon: "goforward.10", seconds: 10)
             }
 
             VStack {
                 Spacer()
-                bottomBar
+                bottomArea
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.bottom, 12)
-        }
         }
     }
 
-    private var bottomBar: some View {
+    private var volumeCapsule: some View {
+        HStack(spacing: 6) {
+            VolumeView()
+                .frame(width: 120, height: 26)
+            Image(systemName: "speaker.wave.fill")
+                .font(.caption)
+                .foregroundColor(.white)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    private var bottomArea: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text(item.Name)
-                    .font(.subheadline).bold()
-                    .foregroundColor(.white)
-                    .lineLimit(1)
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let sn = item.SeriesName, !sn.isEmpty {
+                        Text(item.Name)
+                            .font(.subheadline).bold()
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                        Text(sn)
+                            .font(.title3).bold()
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    } else {
+                        Text(item.Name)
+                            .font(.title3).bold()
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer()
-                rateMenu
-                tracksMenu
+                menusCapsule
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
-                    .font(.caption).bold()
+                    .font(.caption2).bold()
                     .foregroundColor(.white)
-                    .frame(width: 54)
+                    .frame(width: 40)
                 Slider(value: $sliderValue, in: 0...max(totalTime, 1)) { editing in
                     if editing {
                         isSeeking = true
@@ -193,14 +245,57 @@ struct PlayerScreen: View {
                 }
                 .tint(.white)
                 Text("-" + formatTime(max(totalTime - sliderValue, 0)))
-                    .font(.caption).bold()
+                    .font(.caption2).bold()
                     .foregroundColor(.white)
-                    .frame(width: 54)
+                    .frame(width: 40)
+            }
+            HStack(spacing: 8) {
+                if let ov = item.Overview, !ov.isEmpty {
+                    Button {
+                        showOverview = true
+                    } label: {
+                        Text("简介")
+                            .font(.subheadline).bold()
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .glassEffect(.regular, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                statusText
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var menusCapsule: some View {
+        HStack(spacing: 18) {
+            rateMenu
+            audioMenu
+            subtitleMenu
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+    }
+
+    private var overviewSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(item.Overview ?? "")
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("简介")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showOverview = false }
+                }
+            }
+        }
     }
 
     private var rateMenu: some View {
@@ -219,56 +314,70 @@ struct PlayerScreen: View {
                 }
             }
         } label: {
-            Text(rateText(Double(rate)) + "×")
-                .font(.subheadline).bold()
+            Image(systemName: "gauge.medium")
+                .font(.subheadline)
                 .foregroundColor(.white)
-                .frame(width: 46, height: 30)
+                .frame(width: 30, height: 30)
         }
     }
 
-    private var tracksMenu: some View {
+    private var audioMenu: some View {
         Menu {
-            if !audioTracks.isEmpty {
-                Section("音訊") {
-                    ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
-                        Button {
-                            coordinator.playerLayer?.player.select(track: track)
-                            reloadTracksSoon()
-                        } label: {
-                            if track.isEnabled {
-                                Label(track.name, systemImage: "checkmark")
-                            } else {
-                                Text(track.name)
-                            }
-                        }
+            if audioTracks.isEmpty {
+                Button("無可選音軌") {}
+                    .disabled(true)
+            }
+            ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
+                Button {
+                    coordinator.playerLayer?.player.select(track: track)
+                    reloadTracksSoon()
+                } label: {
+                    if track.isEnabled {
+                        Label(track.name, systemImage: "checkmark")
+                    } else {
+                        Text(track.name)
                     }
                 }
             }
-            if !subtitleTracks.isEmpty {
-                Section("字幕") {
-                    ForEach(Array(subtitleTracks.enumerated()), id: \.offset) { _, track in
-                        Button {
-                            coordinator.playerLayer?.player.select(track: track)
-                            reloadTracksSoon()
-                        } label: {
-                            if track.isEnabled {
-                                Label(track.name, systemImage: "checkmark")
-                            } else {
-                                Text(track.name)
-                            }
-                        }
+        } label: {
+            Image(systemName: "waveform")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 30, height: 30)
+        }
+    }
+
+    private var subtitleMenu: some View {
+        Menu {
+            Button {
+                coordinator.subtitleModel.selectedSubtitleInfo = nil
+            } label: {
+                if coordinator.subtitleModel.selectedSubtitleInfo == nil {
+                    Label("关闭", systemImage: "checkmark")
+                } else {
+                    Text("关闭")
+                }
+            }
+            ForEach(subtitleInfos, id: \.subtitleID) { info in
+                Button {
+                    coordinator.subtitleModel.selectedSubtitleInfo = info
+                } label: {
+                    if coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID == info.subtitleID {
+                        Label(info.name, systemImage: "checkmark")
+                    } else {
+                        Text(info.name)
                     }
                 }
             }
-            if audioTracks.isEmpty && subtitleTracks.isEmpty {
-                Button("無可選音軌/字幕") {}
+            if subtitleInfos.isEmpty {
+                Button("無可選字幕") {}
                     .disabled(true)
             }
         } label: {
             Image(systemName: "captions.bubble")
                 .font(.subheadline)
                 .foregroundColor(.white)
-                .frame(width: 38, height: 30)
+                .frame(width: 30, height: 30)
         }
     }
 
@@ -282,7 +391,7 @@ struct PlayerScreen: View {
             Image(systemName: icon)
                 .font(.system(size: 22))
                 .foregroundColor(.white)
-                .frame(width: 52, height: 52)
+                .frame(width: 58, height: 58)
         }
         .buttonStyle(.glass)
     }
@@ -316,24 +425,39 @@ struct PlayerScreen: View {
         controlsGeneration += 1
     }
 
-    /// KSPlayer's player view installs its own full-screen tap and
-    /// double-tap recognizers (on controllerView) whose only job is
-    /// toggling the player's internal mask; they swallow every tap that
-    /// reaches the video. Turn them off: our catcher view owns taps now.
-    private func disablePlayerGestures() {
-        guard let v = coordinator.playerLayer?.player.view as? VideoPlayerView else { return }
+    /// The only reliable way to own taps: KSPlayer's player view carries
+    /// its own full-screen tap/double-tap recognizers (on controllerView)
+    /// that swallow every tap, and overlays lose hit-testing against that
+    /// UIKit subtree. So disable theirs and install our recognizer on the
+    /// player view itself; recognizers receive touches from the whole
+    /// subtree, so a tap anywhere on the video lands here.
+    private func setupPlayerTap() {
+        guard !playerTapInstalled,
+              let v = coordinator.playerLayer?.player.view as? VideoPlayerView else { return }
+        playerTapInstalled = true
         v.tapGesture.isEnabled = false
         v.doubleTapGesture.isEnabled = false
+        tapHandler.onTap = { toggleControls() }
+        let tap = UITapGestureRecognizer(target: tapHandler,
+                                         action: #selector(PlayerTapHandler.handleTap))
+        tap.cancelsTouchesInView = false
+        v.addGestureRecognizer(tap)
     }
 
     private func reloadTracks() {
         guard let player = coordinator.playerLayer?.player else { return }
         audioTracks = player.tracks(mediaType: .audio)
         subtitleTracks = player.tracks(mediaType: .subtitle)
+        subtitleInfos = coordinator.subtitleModel.subtitleInfos
     }
 
     private func reloadTracksSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            reloadTracks()
+        }
+        // Embedded subtitle infos reach the coordinator's subtitle model
+        // about a second after readyToPlay; refresh once more for them.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
             reloadTracks()
         }
     }
@@ -356,7 +480,7 @@ struct PlayerScreen: View {
 
     // MARK: - Status pill (network speed / clock / battery), liquid glass
 
-    private var statusPill: some View {
+    private var statusText: some View {
         HStack(spacing: 10) {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.down")
@@ -369,11 +493,8 @@ struct PlayerScreen: View {
                 Text(batteryText)
             }
         }
-        .font(.caption).bold()
-        .foregroundColor(.white)
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .glassEffect(.regular, in: Capsule())
+        .font(.caption2).bold()
+        .foregroundColor(.white.opacity(0.75))
     }
 
     private var clockText: String {
@@ -462,31 +583,63 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 }
 
 
-/// A real-UIView tap catcher. Purely drawn SwiftUI layers (Color.clear)
-/// cannot win hit-testing against the player view's UIKit subviews, so
-/// the tap that re-opens the chrome rides on an actual UIView with its
-/// own recognizer, placed above the video only while chrome is hidden.
-struct TapCatcherView: UIViewRepresentable {
-    var onTap: () -> Void
+/// Renders the current subtitle parts from KSPlayer's subtitle model.
+/// The bare KSVideoPlayer has no subtitle rendering of its own (the full
+/// KSVideoPlayerView overlays a subtitle view); without this, selecting
+/// a subtitle track could never show anything.
+struct SubtitleOverlay: View {
+    @ObservedObject var model: SubtitleModel
 
-    func makeUIView(context: Context) -> UIView {
-        let v = UIView()
-        v.backgroundColor = .clear
-        let tap = UITapGestureRecognizer(target: context.coordinator,
-                                         action: #selector(Coordinator.handleTap))
-        v.addGestureRecognizer(tap)
+    var body: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 4) {
+                ForEach(model.parts) { part in
+                    if let img = part.image {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 64)
+                    } else if let text = part.text?.string, !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.5))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+            }
+            .padding(.horizontal, 30)
+        }
+        .padding(.bottom, 92)
+        .allowsHitTesting(false)
+    }
+}
+
+/// System volume slider for the player's top-right capsule.
+struct VolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let v = MPVolumeView()
+        v.showsRouteButton = false
+        v.tintColor = .white
         return v
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.onTap = onTap
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+/// AirPlay route picker for the player's top-left capsule.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .white
+        v.activeTintColor = .white
+        v.backgroundColor = .clear
+        return v
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
-
-    final class Coordinator: NSObject {
-        var onTap: () -> Void
-        init(onTap: @escaping () -> Void) { self.onTap = onTap }
-        @objc func handleTap() { onTap() }
-    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
