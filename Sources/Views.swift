@@ -164,7 +164,6 @@ struct HomeView: View {
                     .padding(.bottom, 10)
                 }
                 .ignoresSafeArea(edges: .top)
-                homeHeader
             }
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
@@ -193,21 +192,6 @@ struct HomeView: View {
         }
         .tabViewStyle(.page(indexDisplayMode: .always))
         .frame(height: 560)
-    }
-
-    private var homeHeader: some View {
-        VStack {
-            HStack {
-                Text("首页")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundColor(.white)
-                    .shadow(color: .black.opacity(0.4), radius: 6, y: 1)
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 52)
-            Spacer()
-        }
     }
 
     @ViewBuilder
