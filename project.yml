@@ -2,7 +2,7 @@ name: EmbyPlayer
 options:
   bundleIdPrefix: com.yibeizipeini
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "26.0"
 targets:
   EmbyPlayer:
     type: application
