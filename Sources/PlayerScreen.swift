@@ -190,7 +190,7 @@ struct PlayerScreen: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .glassEffect(.regular, in: Capsule())
+                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
             }
             if let icon = gestureLevelIcon {
                 VStack(spacing: 7) {
@@ -208,7 +208,7 @@ struct PlayerScreen: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .glassEffect(.regular, in: Capsule())
+                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
             }
                 Spacer()
             }
@@ -226,18 +226,21 @@ struct PlayerScreen: View {
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             if showEpisodes {
                 episodePanel
-                    .transition(.move(edge: .trailing))
+                    .transition(.opacity)
                     .zIndex(10)
+                    .onAppear { PLog.add("选集面板已显示") }
             }
             if showSubtitles {
                 subtitlePanel
-                    .transition(.move(edge: .trailing))
+                    .transition(.opacity)
                     .zIndex(10)
+                    .onAppear { PLog.add("字幕面板已显示") }
             }
             if showSubtitleSettings {
                 subtitleSettingsPanel
-                    .transition(.move(edge: .trailing))
+                    .transition(.opacity)
                     .zIndex(11)
+                    .onAppear { PLog.add("字幕设置面板已显示") }
             }
         }
         .task(id: controlsGeneration) {
@@ -311,7 +314,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(width: 34, height: 34)
-                                .glassEffect(.regular, in: Circle())
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                                 // The one chrome button that had no explicit
                                 // hit shape: with glassEffect the tap could
                                 // miss it entirely (his 2026-11-29 report:
@@ -324,7 +327,7 @@ struct PlayerScreen: View {
                                 .frame(width: 22, height: 22)
                         }
                         .frame(width: 34, height: 34)
-                        .glassEffect(.regular, in: Circle())
+                        .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                         Spacer()
                     }
                     statusText
@@ -344,7 +347,7 @@ struct PlayerScreen: View {
                         .font(.system(size: 25))
                         .foregroundColor(.white)
                         .frame(width: 60, height: 60)
-                        .glassEffect(.regular, in: Circle())
+                        .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -404,8 +407,7 @@ struct PlayerScreen: View {
                 }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
-                .simultaneousGesture(TapGesture().onEnded { pokeControls() })
+                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Capsule())
             }
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
@@ -612,7 +614,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular, in: Circle())
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -681,7 +683,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular, in: Circle())
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -870,11 +872,12 @@ struct PlayerScreen: View {
     }
 
     private func openSubtitles() {
+        PLog.add("打开字幕面板")
         // Re-sync the checkmark from the player model at open time so
         // the panel always shows the track that is actually live.
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
         pokeControls()
-        withAnimation(.easeInOut(duration: 0.28)) { showSubtitles = true; showSubtitleSettings = false }
+        withAnimation(.easeOut(duration: 0.2)) { showSubtitles = true; showSubtitleSettings = false }
     }
 
     private func closeSubtitles() {
@@ -883,9 +886,10 @@ struct PlayerScreen: View {
     }
 
     private func openSubtitleSettings() {
+        PLog.add("打开字幕设置")
         pokeControls()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            withAnimation(.easeInOut(duration: 0.28)) {
+            withAnimation(.easeOut(duration: 0.2)) {
                 showSubtitleSettings = true
                 showSubtitles = false
             }
@@ -903,7 +907,7 @@ struct PlayerScreen: View {
     private func openEpisodePicker() {
         pokeControls()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
+            withAnimation(.easeOut(duration: 0.2)) { showEpisodes = true }
         }
         PLog.add("打开选集 type=\(currentItem.type) seriesId=\(currentItem.SeriesId ?? "nil") 已有=\(episodes.count)")
         loadEpisodesIfNeeded()
@@ -963,7 +967,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .glassEffect(.regular, in: Circle())
+                                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1110,6 +1114,7 @@ struct PlayerScreen: View {
     }
 
     private func closeEpisodePanel() {
+        PLog.add("关闭选集面板")
         withAnimation(.easeInOut(duration: 0.25)) { showEpisodes = false }
         pokeControls()
     }
@@ -1294,7 +1299,7 @@ struct PlayerScreen: View {
                 .font(.system(size: 19))
                 .foregroundColor(.white)
                 .frame(width: 46, height: 46)
-                .glassEffect(.regular, in: Circle())
+                .glassEffect(.regular.tint(.black.opacity(0.35)), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

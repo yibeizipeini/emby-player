@@ -729,11 +729,7 @@ struct DetailView: View {
     @State private var webTrailer: TrailerWebTarget?
     @State private var tmdbTrailers: [(name: String, url: String)] = []
     @State private var stills: [URL] = []
-    @State private var contentRatings: [(region: String, code: String)] = []
     @State private var isPlayed = false
-    @State private var tmdbVote: Double?
-    @State private var seasonRatings: [Int: Double] = [:]
-    @State private var seasonRatingsFromTMDB = false
     @State private var stillViewer: StillViewerTarget?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
@@ -748,14 +744,12 @@ struct DetailView: View {
                         posterHeader
                         playBlock
                         overviewBlock
-                        ratingsRow
                         if isSeries {
                             episodesBlock
                         }
                         trailersBlock
                         stillsBlock
                         castBlock
-                        parentsGuideBlock
                         resourceBlock
                     }
                     .padding(.horizontal)
@@ -793,8 +787,6 @@ struct DetailView: View {
         .task { await load() }
     }
 
-    // MARK: header: backdrop banner + logo overlay
-
     // The header is built on a fixed-size clear base with overlays only:
     // an overlay can never change the layout, so the backdrop's intrinsic
     // image size (1920 wide) has no way to push the bottom row off-screen,
@@ -805,23 +797,24 @@ struct DetailView: View {
 
     private var posterHeader: some View {
         VStack(spacing: 14) {
-            Color.clear
-                .frame(maxWidth: .infinity)
-                .aspectRatio(0.82, contentMode: .fit)
-                .overlay {
-                    if let url = client.imageURL(current, maxHeight: 1200) {
-                        AsyncImage(url: url) { phase in
-                            if let img = phase.image {
-                                img.resizable().scaledToFill()
-                            } else {
-                                Color(UIColor.label).opacity(0.08)
-                            }
+            GeometryReader { geo in
+                if let url = client.imageURL(current, maxHeight: 1200) {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        } else {
+                            Color(UIColor.label).opacity(0.08)
                         }
-                    } else {
-                        BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
                     }
+                } else {
+                    BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+                        .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 28))
+            }
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 28))
             TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
             if !metaLine.isEmpty {
                 Text(metaLine)
@@ -983,27 +976,6 @@ struct DetailView: View {
         }
     }
 
-    // MARK: meta line (year / genres / duration / rating / quality)
-
-    /// Chips under the title logo: year first, genres right beside it,
-    /// then duration / rating / quality.
-    private var metaParts: [String] {
-        var parts: [String] = []
-        if let y = current.ProductionYear {
-            parts.append(String(y))
-        }
-        if let t = current.RunTimeTicks, t > 0 {
-            parts.append(formatDuration(t))
-        }
-        if let r = current.CommunityRating {
-            parts.append("★ \(String(format: "%.1f", r))")
-        }
-        if let q = qualityText {
-            parts.append(q)
-        }
-        return parts
-    }
-
     private func genreZH(_ g: String) -> String {
         switch g.lowercased() {
         case "sci-fi & fantasy": return "科幻奇幻"
@@ -1071,11 +1043,12 @@ struct DetailView: View {
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundColor(Color(UIColor.systemBackground))
+                        .foregroundColor(.black)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(Color(UIColor.label))
+                        .background(Color.white)
                         .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                 }
                 .buttonStyle(.plain)
                 HStack(spacing: 2) {
@@ -1085,27 +1058,6 @@ struct DetailView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .glassEffect(.regular, in: Capsule())
-                Menu {
-                    if !localTrailers.isEmpty || !remoteTrailers.isEmpty || !tmdbTrailerList.isEmpty {
-                        Button {
-                            playFirstTrailer()
-                        } label: {
-                            Label("播放预告片", systemImage: "play.rectangle")
-                        }
-                    }
-                    Button {
-                        togglePlayed()
-                    } label: {
-                        Label(isPlayed ? "标记未看完" : "标记已看完", systemImage: isPlayed ? "eye.slash" : "checkmark.circle")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(Color(UIColor.label))
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular, in: Circle())
-                        .contentShape(Circle())
-                }
             }
         }
     }
@@ -1136,33 +1088,6 @@ struct DetailView: View {
         .buttonStyle(.plain)
     }
 
-    private func togglePlayed() {
-        let targetId = current.Id
-        let newValue = !isPlayed
-        isPlayed = newValue
-        Task {
-            do {
-                try await client.setPlayed(itemId: targetId, played: newValue)
-            } catch {
-                isPlayed = !newValue
-            }
-        }
-    }
-
-    private func playFirstTrailer() {
-        if let t = localTrailers.first {
-            playItem = t
-            return
-        }
-        if let t = remoteTrailers.first, let u = t.Url, let url = URL(string: u) {
-            webTrailer = TrailerWebTarget(url: url)
-            return
-        }
-        if let t = tmdbTrailerList.first, let url = URL(string: t.url) {
-            webTrailer = TrailerWebTarget(url: url)
-        }
-    }
-
     private func toggleFavorite() {
         let targetId = current.Id
         let newValue = !isFavorite
@@ -1172,6 +1097,19 @@ struct DetailView: View {
                 try await client.setFavorite(itemId: targetId, favorite: newValue)
             } catch {
                 isFavorite = !newValue
+            }
+        }
+    }
+
+    private func togglePlayed() {
+        let targetId = current.Id
+        let newValue = !isPlayed
+        isPlayed = newValue
+        Task {
+            do {
+                try await client.setPlayed(itemId: targetId, played: newValue)
+            } catch {
+                isPlayed = !newValue
             }
         }
     }
@@ -1189,46 +1127,6 @@ struct DetailView: View {
             return "继续播放\(suffix)"
         }
         return "播放\(suffix)"
-    }
-
-    // MARK: ratings row (multi-source; only sources with real data show)
-
-    private var ratingsChips: [(String, String, Color)] {
-        var out: [(String, String, Color)] = []
-        if let v = tmdbVote, v > 0 {
-            out.append(("TMDB", String(format: "%.1f", v), Color(red: 0.05, green: 0.72, blue: 0.85)))
-        }
-        if let v = current.CommunityRating, v > 0 {
-            out.append(("Emby", String(format: "%.1f", v), Color(red: 0.20, green: 0.45, blue: 0.95)))
-        }
-        if let v = current.CriticRating, v > 0 {
-            out.append(("烂番茄", "\(Int(v.rounded()))%", Color(red: 0.85, green: 0.20, blue: 0.15)))
-        }
-        return out
-    }
-
-    @ViewBuilder
-    private var ratingsRow: some View {
-        let chips = ratingsChips
-        if !chips.isEmpty {
-            HStack(spacing: 16) {
-                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
-                    HStack(spacing: 6) {
-                        Text(chip.0)
-                            .font(.caption2).bold()
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(chip.2)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                        Text(chip.1)
-                            .font(.subheadline).bold()
-                            .foregroundStyle(Color(UIColor.label))
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
     }
 
     // MARK: overview
@@ -1336,13 +1234,6 @@ struct DetailView: View {
 
     // MARK: episodes (series only)
 
-    private func seasonChipText(_ s: Int) -> String {
-        if let r = seasonRatings[s] {
-            return "第\(s)季 · \(String(format: "%.1f", r))"
-        }
-        return "第\(s)季"
-    }
-
     private var seasonNumbers: [Int] {
         Array(Set(episodes.compactMap { $0.ParentIndexNumber })).sorted()
     }
@@ -1366,7 +1257,7 @@ struct DetailView: View {
                                 Button {
                                     selectedSeason = s
                                 } label: {
-                                    Text(seasonChipText(s))
+                                    Text("第\(s)季")
                                         .font(.subheadline).bold()
                                         .foregroundStyle(selectedSeason == s ? Color(UIColor.systemBackground) : Color(UIColor.label))
                                         .padding(.horizontal, 14)
@@ -1378,11 +1269,6 @@ struct DetailView: View {
                             }
                         }
                     }
-                }
-                if seasonRatingsFromTMDB && !seasonRatings.isEmpty {
-                    Text("季评分为 TMDB 各集评分均值")
-                        .font(.caption)
-                        .foregroundColor(Color(UIColor.label).opacity(0.45))
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
@@ -1397,92 +1283,6 @@ struct DetailView: View {
                     }
                 }
             }
-        }
-    }
-
-    // MARK: parents guide (official content ratings from TMDB)
-
-    @ViewBuilder
-    private var parentsGuideBlock: some View {
-        if !contentRatings.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("家长指南")
-                    .font(.headline)
-                    .foregroundStyle(Color(UIColor.label))
-                VStack(spacing: 0) {
-                    ForEach(Array(contentRatings.enumerated()), id: \.offset) { i, entry in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(entry.code)
-                                .font(.subheadline).bold()
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Self.ratingColor(entry.code))
-                                .clipShape(Capsule())
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.region)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color(UIColor.label))
-                                if let meaning = Self.ratingMeaning(entry.code) {
-                                    Text(meaning)
-                                        .font(.footnote)
-                                        .foregroundColor(Color(UIColor.label).opacity(0.6))
-                                }
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 10)
-                        if i < contentRatings.count - 1 {
-                            Divider()
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-                .glassCard(cornerRadius: 14)
-                Text("分级数据来自 TMDB 官方分级")
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.45))
-            }
-        }
-    }
-
-    private static func ratingColor(_ code: String) -> Color {
-        switch code {
-        case "G", "TV-G", "TV-Y", "TV-Y7", "I", "普", "U":
-            return .green
-        case "R", "NC-17", "TV-MA", "III", "限", "18":
-            return .red
-        default:
-            return .orange
-        }
-    }
-
-    private static func ratingMeaning(_ code: String) -> String? {
-        switch code {
-        case "G", "TV-G", "I", "U": return "全年龄适宜"
-        case "TV-Y": return "专为幼儿设计，全年龄可看"
-        case "TV-Y7": return "适合 7 岁以上儿童"
-        case "PG": return "建议家长指导，可能含轻微暴力或粗口"
-        case "TV-PG": return "建议家长指导，可能含轻微暴力或粗口"
-        case "PG-13": return "13 岁以下需家长陪同，可能含暴力、裸露或粗口"
-        case "TV-14": return "14 岁以下不宜，可能含暴力、性暗示或粗口"
-        case "R": return "17 岁以下需成人陪同，含暴力、性或粗口内容"
-        case "NC-17": return "17 岁及以下不得观看，成人内容"
-        case "TV-MA": return "17 岁以上成人节目，含明显暴力、性或粗口内容"
-        case "IIA": return "儿童不宜，可能含轻微暴力或惊吓场面"
-        case "IIB": return "青少年及儿童不宜，含暴力、粗口或性暗示"
-        case "III": return "只准 18 岁以上人士观看"
-        case "普": return "普遍级，全年龄适宜"
-        case "护": return "保护级，6 岁以下不宜，6 至 12 岁需家长陪同"
-        case "辅12": return "辅导级，12 岁以下不宜观看"
-        case "辅15": return "辅导级，15 岁以下不宜观看"
-        case "限": return "限制级，18 岁以下不得观看"
-        case "12A", "12": return "12 岁以下需成人陪同"
-        case "15": return "15 岁以下不宜观看"
-        case "18": return "18 岁以下不得观看"
-        case "NR": return "未分级"
-        default: return nil
         }
     }
 
@@ -1720,8 +1520,6 @@ struct DetailView: View {
         localTrailers = (try? await client.fetchLocalTrailers(itemId: base.Id)) ?? []
         tmdbTrailers = await TMDBClient.shared.fetchTrailers(for: base)
         stills = await TMDBClient.shared.fetchStills(for: base)
-        contentRatings = await TMDBClient.shared.fetchContentRatings(for: base)
-        tmdbVote = await TMDBClient.shared.fetchVote(for: base)
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
@@ -1731,12 +1529,6 @@ struct DetailView: View {
                     selectedSeason = seasonNumbers.first
                 }
             }
-            let embySeasons = await client.fetchSeasonRatings(seriesId: base.Id)
-            let tmdbSeasons = await TMDBClient.shared.fetchSeasonRatings(for: base, seasons: seasonNumbers)
-            var merged = embySeasons
-            for (k, v) in tmdbSeasons { merged[k] = v }
-            seasonRatings = merged
-            seasonRatingsFromTMDB = !tmdbSeasons.isEmpty
         }
     }
 }
@@ -2398,32 +2190,28 @@ struct SettingsView: View {
 
                     sectionHeader("播放")
                     VStack(spacing: 0) {
-                        settingRow(icon: "cpu", title: "播放内核", value: "KSPlayer · FFmpeg 直放")
-                        toggleRow(icon: "hand.tap", title: "双击快进/快退", isOn: $gestureDoubleTap)
-                        toggleRow(icon: "arrow.left.and.right", title: "滑动快进/快退", isOn: $gestureSwipeSeek)
-                        toggleRow(icon: "sun.max", title: "两侧滑动调亮度/音量", isOn: $gestureSideAdjust)
+                        settingRow(icon: "cpu", color: .purple, title: "播放内核", value: "KSPlayer · FFmpeg 直放")
+                        Divider().padding(.leading, 58)
+                        toggleRow(icon: "hand.tap", color: .blue, title: "双击快进/快退", isOn: $gestureDoubleTap)
+                        Divider().padding(.leading, 58)
+                        toggleRow(icon: "arrow.left.and.right", color: .green, title: "滑动快进/快退", isOn: $gestureSwipeSeek)
+                        Divider().padding(.leading, 58)
+                        toggleRow(icon: "sun.max", color: .orange, title: "两侧滑动调亮度/音量", isOn: $gestureSideAdjust)
                     }
                     .glassCard(cornerRadius: 14)
 
                     sectionHeader("演员数据")
                     tmdbCard
 
-                    sectionHeader("关于")
-                    VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.32")
-                    }
-                    .glassCard(cornerRadius: 14)
-
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
-                        settingRow(icon: "internaldrive", title: "缓存大小", value: cacheSizeText)
+                        settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
+                        Divider().padding(.leading, 58)
                         Button {
                             clearCache()
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "trash")
-                                    .frame(width: 22)
-                                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                settingsIcon("trash", .red)
                                 Text(cacheCleared ? "已清除" : "清除缓存")
                                     .foregroundStyle(Color(UIColor.label))
                                 Spacer()
@@ -2439,9 +2227,7 @@ struct SettingsView: View {
                         if let url = logFileURL {
                             ShareLink(item: url) {
                                 HStack(spacing: 12) {
-                                    Image(systemName: "doc.text")
-                                        .frame(width: 22)
-                                        .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                    settingsIcon("doc.text", .gray)
                                     Text("导出播放日志")
                                         .foregroundStyle(Color(UIColor.label))
                                     Spacer()
@@ -2451,15 +2237,14 @@ struct SettingsView: View {
                                 .padding(14)
                             }
                             .buttonStyle(.plain)
+                            Divider().padding(.leading, 58)
                         }
                         Button {
                             PLog.clear()
                             refreshLogFile()
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "trash")
-                                    .frame(width: 22)
-                                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                settingsIcon("trash", .red)
                                 Text("清空日志")
                                     .foregroundStyle(Color(UIColor.label))
                                 Spacer()
@@ -2467,6 +2252,12 @@ struct SettingsView: View {
                             .padding(14)
                         }
                         .buttonStyle(.plain)
+                    }
+                    .glassCard(cornerRadius: 14)
+
+                    sectionHeader("关于")
+                    VStack(spacing: 0) {
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.33")
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2524,11 +2315,18 @@ struct SettingsView: View {
             .padding(.leading, 4)
     }
 
-    private func toggleRow(icon: String, title: String, isOn: Binding<Bool>) -> some View {
+    private func settingsIcon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(.white)
+            .frame(width: 30, height: 30)
+            .background(color)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func toggleRow(icon: String, color: Color, title: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .frame(width: 22)
-                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            settingsIcon(icon, color)
             Text(title)
                 .foregroundStyle(Color(UIColor.label))
             Spacer()
@@ -2538,11 +2336,9 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    private func settingRow(icon: String, title: String, value: String) -> some View {
+    private func settingRow(icon: String, color: Color, title: String, value: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .frame(width: 22)
-                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            settingsIcon(icon, color)
             Text(title)
                 .foregroundStyle(Color(UIColor.label))
             Spacer()
@@ -2557,9 +2353,7 @@ struct SettingsView: View {
     private var tmdbCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "person.2.fill")
-                    .frame(width: 22)
-                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                settingsIcon("person.2.fill", .teal)
                 Text("TMDB 演员数据")
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
