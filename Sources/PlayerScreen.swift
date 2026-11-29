@@ -71,6 +71,16 @@ struct PlayerScreen: View {
     @AppStorage("sub_shadow") private var subShadow: Bool = true
     @AppStorage("sub_shadow_color") private var subShadowColor: String = "#000000"
     @State private var resolutionLabel: String = ""
+    @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = true
+    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = true
+    @AppStorage("gesture_side_adjust") private var gestureSideAdjust: Bool = true
+    @State private var dragKind: Int = 0
+    @State private var dragStartTime: Double = 0
+    @State private var dragStartLevel: CGFloat = 0
+    @State private var dragIsBrightness: Bool = true
+    @State private var gestureSeekTarget: Double?
+    @State private var gestureLevelIcon: String?
+    @State private var gestureLevelValue: CGFloat = 0
     @State private var mediaBadges: [String] = []
     @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
@@ -140,12 +150,54 @@ struct PlayerScreen: View {
                         reloadTracksSoon()
                     }
                 }
-                .onTapGesture { PLog.add("点击到达播放器层"); toggleControls() }
+                .modifier(PlayerTapGestures(
+                    doubleTapEnabled: gestureDoubleTap,
+                    onSingle: { PLog.add("点击到达播放器层"); toggleControls() },
+                    onDouble: { loc in doubleTapSeek(location: loc) }
+                ))
+                .gesture(playerDragGesture)
                 .ignoresSafeArea()
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            if let t = gestureSeekTarget {
+                HStack(spacing: 7) {
+                    Image(systemName: "forward.fill")
+                        .font(.subheadline)
+                    Text(formatTime(t))
+                        .font(.headline).bold().monospacedDigit()
+                        .lineLimit(1)
+                    Text("/ \(formatTime(totalTime))")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: Capsule())
+                .allowsHitTesting(false)
+            }
+            if let icon = gestureLevelIcon {
+                VStack(spacing: 7) {
+                    Image(systemName: icon)
+                        .font(.headline)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.3))
+                            .frame(width: 90, height: 4)
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: 90 * gestureLevelValue, height: 4)
+                    }
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: Capsule())
+                .allowsHitTesting(false)
+            }
             // The chrome MUST be bound to showControls: it was rendered
             // unconditionally, so the state flipped (and logged) on taps
             // and on the auto-hide timer while nothing on screen ever
@@ -620,8 +672,7 @@ struct PlayerScreen: View {
                             }
                         }
                         .padding(.horizontal, 8)
-                        .padding(.bottom, 14)
-                    }
+                        .padding(.bottom, 6)
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 6) {
                             Image(systemName: "slider.horizontal.3")
@@ -696,6 +747,7 @@ struct PlayerScreen: View {
                     .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.06)))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 12)
+                    }
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
@@ -1101,6 +1153,67 @@ struct PlayerScreen: View {
         return out
     }
 
+    // MARK: - Player gestures (double-tap / drag seek / side adjust)
+
+    private func doubleTapSeek(location: CGPoint) {
+        let w = max(UIScreen.main.bounds.width, 1)
+        let delta: Double = location.x > w / 2 ? 15 : -15
+        let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
+        seek(to: target)
+        gestureSeekTarget = target
+        pokeControls()
+        Task {
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if dragKind == 0 { gestureSeekTarget = nil }
+        }
+    }
+
+    private var playerDragGesture: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onChanged { v in
+                let w = max(UIScreen.main.bounds.width, 1)
+                let dx = v.translation.width
+                let dy = v.translation.height
+                if dragKind == 0 {
+                    if abs(dx) > abs(dy), gestureSwipeSeek {
+                        dragKind = 1
+                        dragStartTime = sliderValue
+                    } else if abs(dy) > abs(dx), gestureSideAdjust {
+                        dragKind = 2
+                        dragIsBrightness = v.startLocation.x < w / 2
+                        dragStartLevel = dragIsBrightness
+                            ? UIScreen.main.brightness
+                            : CGFloat(AVAudioSession.sharedInstance().outputVolume)
+                    } else {
+                        return
+                    }
+                }
+                if dragKind == 1 {
+                    let span = min(max(totalTime, 1), 600)
+                    gestureSeekTarget = min(max(dragStartTime + Double(dx / w) * span, 0), max(totalTime, 1))
+                } else if dragKind == 2 {
+                    let value = min(max(dragStartLevel + CGFloat(-dy) / 250, 0), 1)
+                    gestureLevelValue = value
+                    gestureLevelIcon = dragIsBrightness ? "sun.max.fill" : "speaker.wave.2.fill"
+                    if dragIsBrightness {
+                        UIScreen.main.brightness = value
+                    } else {
+                        systemVolume = Float(value)
+                        SystemVolumeSetter.set(Float(value))
+                    }
+                }
+            }
+            .onEnded { _ in
+                if dragKind == 1, let t = gestureSeekTarget {
+                    seek(to: t)
+                    pokeControls()
+                }
+                dragKind = 0
+                gestureSeekTarget = nil
+                gestureLevelIcon = nil
+            }
+    }
+
     // MARK: - Controls plumbing
 
     private func skipButton(icon: String, seconds: Double) -> some View {
@@ -1360,6 +1473,29 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 /// The bare KSVideoPlayer has no subtitle rendering of its own (the full
 /// KSVideoPlayerView overlays a subtitle view); without this, selecting
 /// a subtitle track could never show anything.
+/// Single/double tap handling for the player surface: when
+/// double-tap seek is enabled the double tap must win over the
+/// single tap (exclusive composition), otherwise the single tap
+/// toggles the controls immediately, with no waiting.
+struct PlayerTapGestures: ViewModifier {
+    let doubleTapEnabled: Bool
+    let onSingle: () -> Void
+    let onDouble: (CGPoint) -> Void
+
+    func body(content: Content) -> some View {
+        if doubleTapEnabled {
+            content.gesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { onDouble($0.location) }
+                    .exclusively(before: SpatialTapGesture(count: 1)
+                        .onEnded { _ in onSingle() })
+            )
+        } else {
+            content.onTapGesture { onSingle() }
+        }
+    }
+}
+
 extension Color {
     /// Parses "#RRGGBB"; the legacy names from the first subtitle
     /// settings version ("white"/"yellow"/"cyan") still resolve.

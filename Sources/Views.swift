@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import AVKit
 
 /// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
 func formatDuration(_ ticks: Int64) -> String {
@@ -777,7 +778,7 @@ struct DetailView: View {
             PlayerScreen(item: p)
         }
         .fullScreenCover(item: $webTrailer) { target in
-            TrailerWebPlayer(url: target.url)
+            TrailerPlayerView(target: target)
         }
         .fullScreenCover(item: $stillViewer) { target in
             StillViewer(urls: target.urls, startIndex: target.index)
@@ -866,14 +867,14 @@ struct DetailView: View {
                             trailerCard(title: t.Name ?? "预告片", imageURL: nil) {
                                 // Online trailers play in-app (his rule: no
                                 // jumping out to another app/browser).
-                                if let u = t.Url, let url = trailerPlayURL(u) {
+                                if let u = t.Url, let url = URL(string: u) {
                                     webTrailer = TrailerWebTarget(url: url)
                                 }
                             }
                         }
                         ForEach(Array(tmdbTrailerList.enumerated()), id: \.offset) { _, t in
                             trailerCard(title: t.name, imageURL: youtubeVideoID(t.url).flatMap { URL(string: "https://img.youtube.com/vi/\($0)/hqdefault.jpg") }) {
-                                if let url = trailerPlayURL(t.url) {
+                                if let url = URL(string: t.url) {
                                     webTrailer = TrailerWebTarget(url: url)
                                 }
                             }
@@ -1593,26 +1594,6 @@ private func youtubeVideoID(_ raw: String) -> String? {
     return nil
 }
 
-private func trailerPlayURL(_ raw: String) -> URL? {
-    guard let url = URL(string: raw) else { return nil }
-    let host = (url.host ?? "").lowercased()
-    var vid: String?
-    if host.contains("youtu.be") {
-        vid = url.pathComponents.dropFirst().first
-    } else if host.contains("youtube.com") {
-        if url.path.hasPrefix("/embed/") || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/") {
-            vid = url.pathComponents.dropFirst(2).first
-        } else if let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "v" })?.value {
-            vid = q
-        }
-    }
-    if let vid, !vid.isEmpty {
-        return URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1&rel=0&autoplay=1")
-    }
-    return url
-}
-
 struct TrailerWebTarget: Identifiable {
     let id = UUID()
     let url: URL
@@ -1685,16 +1666,22 @@ struct StillViewer: View {
     }
 }
 
-/// In-app player for online trailers: a web view with the embed player,
-/// so tapping a trailer never leaves the app.
-struct TrailerWebPlayer: View {
-    let url: URL
+/// Trailer host: plays the trailer on its YouTube watch page in a
+/// web view with a mobile Safari user agent, staying in-app. The
+/// embedded player kept refusing playback on his phone (YouTube
+/// errors 152/154 - embed-context restrictions), and direct-stream
+/// extraction is attestation-gated now (verified live: innertube
+/// answers 400/LOGIN_REQUIRED without a PO token). The watch page is
+/// YouTube's own supported mobile-web surface and also plays videos
+/// that block embedding.
+struct TrailerPlayerView: View {
+    let target: TrailerWebTarget
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            WebViewBox(url: url)
+            WatchWebView(url: target.url)
                 .ignoresSafeArea()
         }
         .overlay(alignment: .topTrailing) {
@@ -1715,7 +1702,7 @@ struct TrailerWebPlayer: View {
     }
 }
 
-struct WebViewBox: UIViewRepresentable {
+struct WatchWebView: UIViewRepresentable {
     let url: URL
 
     func makeUIView(context: Context) -> WKWebView {
@@ -1723,13 +1710,9 @@ struct WebViewBox: UIViewRepresentable {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         let web = WKWebView(frame: .zero, configuration: cfg)
-        web.scrollView.isScrollEnabled = false
+        web.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
         web.backgroundColor = .black
-        // Loading the embed URL directly sends no Referer and YouTube
-        // answers with error 153 ("video configuration error"). Wrap it
-        // in an iframe page whose base URL is youtube.com instead.
-        let html = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>html,body{margin:0;padding:0;background:#000;height:100%}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src=\"\(url.absoluteString)\" allow=\"autoplay; encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe></body></html>"
-        web.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+        web.load(URLRequest(url: url))
         return web
     }
 
@@ -2207,12 +2190,17 @@ struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var confirmLogout = false
     @AppStorage("tmdb_api_key") private var tmdbKey = ""
+    @AppStorage("gesture_double_tap") private var gestureDoubleTap = true
+    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek = true
+    @AppStorage("gesture_side_adjust") private var gestureSideAdjust = true
     @State private var tmdbDraft = ""
     @State private var tmdbSaved = false
     @State private var tmdbShowKey = false
     @State private var tmdbTesting = false
     @State private var tmdbTestOK: Bool?
     @State private var logFileURL: URL?
+    @State private var cacheSizeText: String = "计算中"
+    @State private var cacheCleared = false
 
     var body: some View {
         ZStack {
@@ -2222,6 +2210,9 @@ struct SettingsView: View {
                     sectionHeader("播放")
                     VStack(spacing: 0) {
                         settingRow(icon: "cpu", title: "播放内核", value: "KSPlayer · FFmpeg 直放")
+                        toggleRow(icon: "hand.tap", title: "双击快进/快退", isOn: $gestureDoubleTap)
+                        toggleRow(icon: "arrow.left.and.right", title: "滑动快进/快退", isOn: $gestureSwipeSeek)
+                        toggleRow(icon: "sun.max", title: "两侧滑动调亮度/音量", isOn: $gestureSideAdjust)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2230,7 +2221,27 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.26")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.27")
+                    }
+                    .glassCard(cornerRadius: 14)
+
+                    sectionHeader("缓存")
+                    VStack(spacing: 0) {
+                        settingRow(icon: "internaldrive", title: "缓存大小", value: cacheSizeText)
+                        Button {
+                            clearCache()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "trash")
+                                    .frame(width: 22)
+                                    .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                                Text(cacheCleared ? "已清除" : "清除缓存")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                            }
+                            .padding(14)
+                        }
+                        .buttonStyle(.plain)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2289,11 +2300,26 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
-        .onAppear { refreshLogFile() }
+        .onAppear { refreshLogFile(); refreshCacheSize() }
         .confirmationDialog("确定要退出登录吗？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { client.logout() }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private func refreshCacheSize() {
+        let bytes = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
+        cacheSizeText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func clearCache() {
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: Date(timeIntervalSince1970: 0)
+        ) {}
+        cacheCleared = true
+        refreshCacheSize()
     }
 
     private func refreshLogFile() {
@@ -2307,6 +2333,20 @@ struct SettingsView: View {
             .font(.subheadline).bold()
             .foregroundColor(Color(UIColor.label).opacity(0.55))
             .padding(.leading, 4)
+    }
+
+    private func toggleRow(icon: String, title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .frame(width: 22)
+                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            Text(title)
+                .foregroundStyle(Color(UIColor.label))
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+        }
+        .padding(14)
     }
 
     private func settingRow(icon: String, title: String, value: String) -> some View {

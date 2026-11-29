@@ -239,7 +239,7 @@ final class EmbyClient: ObservableObject {
     func fetchItemCounts() async throws -> ItemCounts {
         // /Items/Counts comes back empty/zero on some (shared) servers, so
         // count through the same Items API the library browsing uses:
-        // Limit=0 returns just TotalRecordCount for each type. Each type
+        // Limit=1 returns TotalRecordCount for each type. Each type
         // is counted independently - one failing type must not blank the
         // whole card (v2.22 did exactly that and showed only "-"). When
         // all three fail, the first error propagates so the card can
@@ -261,7 +261,10 @@ final class EmbyClient: ObservableObject {
     }
 
     private func totalCount(includeItemTypes: String) async throws -> Int? {
-        let req = makeRequest(path: "/Users/\(userId)/Items?IncludeItemTypes=\(includeItemTypes)&Recursive=true&Limit=0")
+        // Limit=1, not 0: some servers reject Limit=0 with HTTP 400
+        // ("pagination parameter invalid" - seen live on his server);
+        // TotalRecordCount is returned either way.
+        let req = makeRequest(path: "/Users/\(userId)/Items?IncludeItemTypes=\(includeItemTypes)&Recursive=true&StartIndex=0&Limit=1")
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
             let body = String(data: data.prefix(160), encoding: .utf8) ?? ""
