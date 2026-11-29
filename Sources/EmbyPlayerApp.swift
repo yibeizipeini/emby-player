@@ -37,13 +37,25 @@ struct EmbyPlayerApp: App {
 
 struct RootView: View {
     @EnvironmentObject var client: EmbyClient
+    @AppStorage("appearance_mode") private var appearanceMode = 0
+
+    private var colorScheme: ColorScheme? {
+        switch appearanceMode {
+        case 1: return .light
+        case 2: return .dark
+        default: return nil
+        }
+    }
 
     var body: some View {
-        if client.isLoggedIn {
-            MainTabView()
-        } else {
-            LoginView()
+        Group {
+            if client.isLoggedIn {
+                MainTabView()
+            } else {
+                LoginView()
+            }
         }
+        .preferredColorScheme(colorScheme)
     }
 }
 

@@ -252,7 +252,7 @@ struct PlayerScreen: View {
                 PLog.add("自动隐藏计时被取消（不隐藏）")
                 return
             }
-            if isPlaying && !isSeeking {
+            if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings {
                 PLog.add("自动隐藏计时到点，隐藏控件")
                 withAnimation { showControls = false }
             }
@@ -335,15 +335,15 @@ struct PlayerScreen: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 22) {
+            HStack(spacing: 26) {
                 skipButton(icon: "gobackward.15", seconds: -15)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 19))
+                        .font(.system(size: 25))
                         .foregroundColor(.white)
-                        .frame(width: 46, height: 46)
+                        .frame(width: 60, height: 60)
                         .glassEffect(.regular, in: Circle())
                         .contentShape(Circle())
                 }
@@ -397,11 +397,15 @@ struct PlayerScreen: View {
                 }
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 Spacer()
-                HStack(spacing: 10) {
+                HStack(spacing: 2) {
                     audioMenu
                     subtitleMenu
                     moreMenu
                 }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
+                .simultaneousGesture(TapGesture().onEnded { pokeControls() })
             }
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
@@ -507,8 +511,8 @@ struct PlayerScreen: View {
             Image(systemName: "ellipsis")
                 .font(.subheadline)
                 .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
         }
     }
 
@@ -557,8 +561,8 @@ struct PlayerScreen: View {
             Image(systemName: "waveform")
                 .font(.subheadline)
                 .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
         }
     }
 
@@ -569,9 +573,8 @@ struct PlayerScreen: View {
             Image(systemName: "captions.bubble")
                 .font(.subheadline)
                 .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
-                .contentShape(Circle())
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -650,14 +653,8 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: [Color(red: 0.10, green: 0.10, blue: 0.12), Color(red: 0.05, green: 0.05, blue: 0.07)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
+                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
     }
@@ -754,21 +751,15 @@ struct PlayerScreen: View {
                         }
                     }
                     .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.06)))
+                    .glassEffect(.regular.tint(.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: 16))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 12)
                     }
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: [Color(red: 0.10, green: 0.10, blue: 0.12), Color(red: 0.05, green: 0.05, blue: 0.07)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
+                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
     }
@@ -888,18 +879,22 @@ struct PlayerScreen: View {
 
     private func closeSubtitles() {
         withAnimation(.easeInOut(duration: 0.25)) { showSubtitles = false }
+        pokeControls()
     }
 
     private func openSubtitleSettings() {
         pokeControls()
-        withAnimation(.easeInOut(duration: 0.28)) {
-            showSubtitleSettings = true
-            showSubtitles = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                showSubtitleSettings = true
+                showSubtitles = false
+            }
         }
     }
 
     private func closeSubtitleSettings() {
         withAnimation(.easeInOut(duration: 0.25)) { showSubtitleSettings = false }
+        pokeControls()
     }
 
 
@@ -907,7 +902,9 @@ struct PlayerScreen: View {
 
     private func openEpisodePicker() {
         pokeControls()
-        withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation(.easeInOut(duration: 0.28)) { showEpisodes = true }
+        }
         PLog.add("打开选集 type=\(currentItem.type) seriesId=\(currentItem.SeriesId ?? "nil") 已有=\(episodes.count)")
         loadEpisodesIfNeeded()
     }
@@ -1024,7 +1021,8 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.44, 320), 500))
                 .frame(maxHeight: .infinity)
-                .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
+                .glassEffect(.regular.tint(.black.opacity(0.45)), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
     }
@@ -1113,6 +1111,7 @@ struct PlayerScreen: View {
 
     private func closeEpisodePanel() {
         withAnimation(.easeInOut(duration: 0.25)) { showEpisodes = false }
+        pokeControls()
     }
 
     private func switchEpisode(_ ep: EmbyItem) {
@@ -1292,9 +1291,9 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 15))
+                .font(.system(size: 19))
                 .foregroundColor(.white)
-                .frame(width: 34, height: 34)
+                .frame(width: 46, height: 46)
                 .glassEffect(.regular, in: Circle())
                 .contentShape(Circle())
         }

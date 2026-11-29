@@ -51,6 +51,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName, SeriesId
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
         case People, Genres, CommunityRating, DateCreated, BackdropImageTags
+        case PremiereDate, ProductionLocations, CriticRating
         case RemoteTrailers
         case CollectionType
         case MediaSources
@@ -71,6 +72,9 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     let Genres: [String]?
     let CollectionType: String?
     let CommunityRating: Double?
+    let CriticRating: Double?
+    let PremiereDate: String?
+    let ProductionLocations: [String]?
     let DateCreated: String?
     let BackdropImageTags: [String]?
     let Width: Int?
@@ -293,6 +297,15 @@ final class EmbyClient: ObservableObject {
         }
     }
 
+    func setPlayed(itemId: String, played: Bool) async throws {
+        let req = makeRequest(path: "/Users/\(userId)/PlayedItems/\(itemId)", method: played ? "POST" : "DELETE")
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "已看完标记失败"])
+        }
+    }
+
     // MARK: - Library
 
     func fetchViews() async throws -> [EmbyItem] {
@@ -320,6 +333,23 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    /// Season-level CommunityRating straight from the server's own
+    /// season items, keyed by season number. Often empty - depends
+    /// on what the server's metadata providers filled in.
+    func fetchSeasonRatings(seriesId: String) async -> [Int: Double] {
+        let path = "/Shows/\(seriesId)/Seasons?UserId=\(userId)&Fields=CommunityRating"
+        let req = makeRequest(path: path)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let result = try? JSONDecoder().decode(ItemsResult.self, from: data) else { return [:] }
+        var out: [Int: Double] = [:]
+        for item in result.Items {
+            if let n = item.IndexNumber, let r = item.CommunityRating, r > 0 {
+                out[n] = r
+            }
+        }
+        return out
     }
 
     /// Full single-item detail: People (cast), Genres, rating, backdrop tags.
@@ -489,13 +519,15 @@ actor TMDBClient {
 
     private var backdropCache: [String: URL] = [:]
 
-    /// High-resolution textless backdrop from TMDB (entries whose
-    /// iso_639_1 is null carry no baked-in title art), matched by
-    /// title + year like the credits lookup. Nil when there is no key,
-    /// no match, or no textless backdrop — callers then keep the
-    /// server's own artwork.
-    func fetchBackdropURL(for item: EmbyItem) async -> URL? {
-        if let hit = backdropCache[item.Id] { return hit }
+    /// High-resolution backdrop from TMDB, matched by title + year
+    /// like the credits lookup. Textless entries (iso_639_1 null, no
+    /// baked-in title art) win when present; otherwise the best
+    /// backdrop overall is used - a title without textless art used
+    /// to fall back to the server's image forever. Nil only when
+    /// there is no key, no match, or no backdrop at all.
+    func fetchBackdropURL(for item: EmbyItem, size: String = "original") async -> URL? {
+        let cacheKey = item.Id + "|" + size
+        if let hit = backdropCache[cacheKey] { return hit }
         guard !apiKey.isEmpty else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
@@ -505,16 +537,19 @@ actor TMDBClient {
               let (data, _) = try? await URLSession.shared.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let backs = obj["backdrops"] as? [[String: Any]] else { return nil }
-        let textless = backs.filter { ($0["iso_639_1"] as? String) == nil }
-        let best = textless.max { a, b in
-            let aw = (a["width"] as? NSNumber)?.intValue ?? 0
-            let bw = (b["width"] as? NSNumber)?.intValue ?? 0
-            if aw != bw { return aw < bw }
-            return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+        func widest(_ list: [[String: Any]]) -> [String: Any]? {
+            list.max { a, b in
+                let aw = (a["width"] as? NSNumber)?.intValue ?? 0
+                let bw = (b["width"] as? NSNumber)?.intValue ?? 0
+                if aw != bw { return aw < bw }
+                return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+            }
         }
+        let textless = backs.filter { ($0["iso_639_1"] as? String) == nil }
+        let best = widest(textless) ?? widest(backs)
         guard let path = best?["file_path"] as? String,
-              let u = URL(string: "https://image.tmdb.org/t/p/original" + path) else { return nil }
-        backdropCache[item.Id] = u
+              let u = URL(string: "https://image.tmdb.org/t/p/\(size)" + path) else { return nil }
+        backdropCache[cacheKey] = u
         return u
     }
 
@@ -580,6 +615,96 @@ actor TMDBClient {
     }
 
     private var stillsCache: [String: [URL]] = [:]
+
+    private var ratingCache: [String: [(region: String, code: String)]] = [:]
+
+    /// Official content ratings from TMDB (movie release_dates /
+    /// TV content_ratings), the most useful regions first. Empty
+    /// when there is no key, no match, or no rating data at all.
+    func fetchContentRatings(for item: EmbyItem) async -> [(region: String, code: String)] {
+        if let hit = ratingCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return [] }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return [] }
+        let endpoint = mediaType == "movie" ? "release_dates" : "content_ratings"
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/\(endpoint)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = obj["results"] as? [[String: Any]] else { return [] }
+        var byRegion: [String: String] = [:]
+        for r in results {
+            guard let iso = r["iso_3166_1"] as? String else { continue }
+            if mediaType == "movie" {
+                if let dates = r["release_dates"] as? [[String: Any]] {
+                    for d in dates {
+                        if let cert = d["certification"] as? String, !cert.isEmpty {
+                            byRegion[iso] = cert
+                            break
+                        }
+                    }
+                }
+            } else if let rating = r["rating"] as? String, !rating.isEmpty {
+                byRegion[iso] = rating
+            }
+        }
+        let regionNames: [String: String] = ["US": "美国", "HK": "香港", "TW": "台湾", "GB": "英国", "JP": "日本", "CN": "中国大陆"]
+        let picked: [(region: String, code: String)] = ["US", "HK", "TW", "GB", "JP", "CN"].compactMap { iso in
+            guard let code = byRegion[iso] else { return nil }
+            return (region: regionNames[iso] ?? iso, code: code)
+        }
+        ratingCache[item.Id] = picked
+        return picked
+    }
+
+    private var voteCache: [String: Double] = [:]
+
+    /// TMDB's own score (vote_average from the details endpoint).
+    func fetchVote(for item: EmbyItem) async -> Double? {
+        if let hit = voteCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let v = (obj["vote_average"] as? NSNumber)?.doubleValue, v > 0 else { return nil }
+        voteCache[item.Id] = v
+        return v
+    }
+
+    private var seasonRatingCache: [String: [Int: Double]] = [:]
+
+    /// Per-season scores from TMDB: no season-level score exists,
+    /// so each season's rating is the mean of its episodes'
+    /// vote_average over episodes that actually have votes.
+    func fetchSeasonRatings(for item: EmbyItem, seasons: [Int]) async -> [Int: Double] {
+        if let hit = seasonRatingCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return [:] }
+        guard let tmdbId = await searchId(mediaType: "tv", name: item.Name, year: item.ProductionYear) else { return [:] }
+        var out: [Int: Double] = [:]
+        for season in seasons {
+            var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(season)")
+            comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+            guard let url = comps?.url,
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let eps = obj["episodes"] as? [[String: Any]] else { continue }
+            let votes = eps.compactMap { ep -> Double? in
+                guard let vc = (ep["vote_count"] as? NSNumber)?.intValue, vc > 0,
+                      let va = (ep["vote_average"] as? NSNumber)?.doubleValue, va > 0 else { return nil }
+                return va
+            }
+            if !votes.isEmpty {
+                out[season] = votes.reduce(0, +) / Double(votes.count)
+            }
+        }
+        seasonRatingCache[item.Id] = out
+        return out
+    }
 
     /// Stills for the detail page's stills strip: TMDB backdrops,
     /// best-voted first, capped at 20, w780 renditions.
