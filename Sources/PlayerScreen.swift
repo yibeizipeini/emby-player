@@ -68,11 +68,11 @@ struct PlayerScreen: View {
             KSVideoPlayer(coordinator: coordinator,
                           url: client.directStreamURL(item),
                           options: options)
-                .ignoresSafeArea()
                 .onStateChanged { _, state in
                     playerState = state
                     if state == .readyToPlay { reloadTracks() }
                 }
+                .ignoresSafeArea()
                 .onTapGesture { pokeControls() }
             if isBuffering && !isEnded {
                 ProgressView()
