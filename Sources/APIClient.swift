@@ -19,10 +19,15 @@ struct EmbyPerson: Decodable, Identifiable {
     let Id: String?
     let Name: String?
     let Role: String?
-    let Type: String?
+    let type: String?
     let PrimaryImageTag: String?
 
     var id: String { Id ?? Name ?? "" }
+
+    enum CodingKeys: String, CodingKey {
+        case Id, Name, Role, PrimaryImageTag
+        case type = "Type"
+    }
 }
 
 struct EmbyItem: Decodable, Identifiable {
