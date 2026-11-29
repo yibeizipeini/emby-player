@@ -21,13 +21,15 @@ struct PlayerScreen: View {
 
     init(item: EmbyItem) {
         self.item = item
-        // Use the FFmpeg-based player as the primary engine so every container
+        // Use the FFmpeg-based player as the only engine so every container
         // and codec (mkv, ass subtitles, ...) plays locally without transcoding.
-        KSOptions.firstPlayerType = KSMEPlayer.self
+        // (playerTypes is nonisolated, unlike the MainActor firstPlayerType.)
+        KSOptions.playerTypes = [KSMEPlayer.self]
     }
 
     private var options: KSOptions {
         let o = KSOptions()
+        o.playerTypes = [KSMEPlayer.self]
         // Resume where the user left off; KSPlayer seeks inside the file itself.
         o.startPlayTime = Double(item.resumeTicks) / 10_000_000
         return o
