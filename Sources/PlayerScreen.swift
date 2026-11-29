@@ -62,6 +62,7 @@ struct PlayerScreen: View {
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
     @State private var showSubtitles = false
+    @State private var showSubtitleSettings = false
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
     @AppStorage("sub_bold") private var subBold: Bool = true
     @AppStorage("sub_color") private var subColor: String = "#FFFFFF"
@@ -231,6 +232,11 @@ struct PlayerScreen: View {
                     .transition(.move(edge: .trailing))
                     .zIndex(10)
             }
+            if showSubtitleSettings {
+                subtitleSettingsPanel
+                    .transition(.move(edge: .trailing))
+                    .zIndex(11)
+            }
         }
         .task(id: controlsGeneration) {
             // A newer poke cancels this task. A cancelled sleep must NOT
@@ -391,6 +397,7 @@ struct PlayerScreen: View {
                 Spacer()
                 HStack(spacing: 10) {
                     audioMenu
+                    subtitleMenu
                     moreMenu
                 }
             }
@@ -483,9 +490,9 @@ struct PlayerScreen: View {
                 }
             }
             Button {
-                openSubtitles()
+                openSubtitleSettings()
             } label: {
-                Label("字幕", systemImage: "captions.bubble")
+                Label("字幕设置", systemImage: "slider.horizontal.3")
             }
             if currentItem.Overview?.isEmpty == false {
                 Button {
@@ -551,6 +558,20 @@ struct PlayerScreen: View {
                 .frame(width: 34, height: 34)
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
         }
+    }
+
+    private var subtitleMenu: some View {
+        Button {
+            openSubtitles()
+        } label: {
+            Image(systemName: "captions.bubble")
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
     }
 
     // The system Menu's checkmark never reflected the live selection
@@ -623,16 +644,52 @@ struct PlayerScreen: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.caption).bold()
-                                .foregroundColor(.white.opacity(0.6))
-                            Text("字幕设置")
-                                .font(.subheadline).bold()
-                                .foregroundColor(.white.opacity(0.85))
+                }
+                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(maxHeight: .infinity)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.10, green: 0.10, blue: 0.12), Color(red: 0.05, green: 0.05, blue: 0.07)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                )
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
+            }
+        }
+    }
+
+    private var subtitleSettingsPanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeSubtitleSettings() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                        Text("字幕设置")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            closeSubtitleSettings()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .contentShape(Circle())
                         }
-                        .padding(.bottom, 10)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 10)
                                 .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.black.opacity(0.4)], startPoint: .top, endPoint: .bottom))
@@ -710,6 +767,7 @@ struct PlayerScreen: View {
                     .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.06)))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 12)
+                    }
                     }
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
@@ -815,11 +873,23 @@ struct PlayerScreen: View {
         // the panel always shows the track that is actually live.
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
         pokeControls()
-        withAnimation(.easeInOut(duration: 0.28)) { showSubtitles = true }
+        withAnimation(.easeInOut(duration: 0.28)) { showSubtitles = true; showSubtitleSettings = false }
     }
 
     private func closeSubtitles() {
         withAnimation(.easeInOut(duration: 0.25)) { showSubtitles = false }
+    }
+
+    private func openSubtitleSettings() {
+        pokeControls()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            showSubtitleSettings = true
+            showSubtitles = false
+        }
+    }
+
+    private func closeSubtitleSettings() {
+        withAnimation(.easeInOut(duration: 0.25)) { showSubtitleSettings = false }
     }
 
 
