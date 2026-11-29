@@ -1026,7 +1026,9 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(shownEpisodes) { ep in
-                            NavigationLink(value: ep) {
+                            Button {
+                                playItem = ep
+                            } label: {
                                 EpisodeCard(episode: ep)
                             }
                             .buttonStyle(.plain)
@@ -1556,7 +1558,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.13")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.14")
                     }
                     .glassCard(cornerRadius: 14)
 
