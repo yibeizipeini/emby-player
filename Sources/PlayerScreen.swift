@@ -64,6 +64,7 @@ struct PlayerScreen: View {
     @State private var showEpisodes = false
     @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
+    @State private var lastPokeAt = Date.distantPast
     @State private var rate: Float = 1.0
     @State private var audioTracks: [MediaPlayerTrack] = []
     @State private var subtitleTracks: [MediaPlayerTrack] = []
@@ -103,10 +104,9 @@ struct PlayerScreen: View {
             KSVideoPlayer(coordinator: coordinator,
                           url: client.directStreamURL(currentItem),
                           options: options)
-                .id(currentItem.Id)
                 .onStateChanged { _, state in
                     playerState = state
-                    PLog.add("播放器状态 \(state)")
+                    PLog.add("播放器状态 \(stateZH(state))")
                     if state == .readyToPlay {
                         reloadTracks()
                         reloadTracksSoon()
@@ -114,6 +114,7 @@ struct PlayerScreen: View {
                 }
                 .onTapGesture { PLog.add("点击到达播放器层"); toggleControls() }
                 .ignoresSafeArea()
+                .id(currentItem.Id)
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
@@ -165,7 +166,7 @@ struct PlayerScreen: View {
             }
         }
         .onAppear {
-            PLog.add("进入播放页 item=\(currentItem.Id) type=\(currentItem.type)")
+            PLog.add("进入播放页 条目=\(currentItem.Id) 类型=\(typeZH(currentItem.type))")
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
@@ -729,9 +730,43 @@ struct PlayerScreen: View {
     }
 
     private func pokeControls() {
-        PLog.add("pokeControls 控件显示")
-        withAnimation { showControls = true }
-        controlsGeneration += 1
+        if !showControls {
+            withAnimation { showControls = true }
+        }
+        // Scrubbing the progress bar (or dragging volume) calls this per
+        // frame: hundreds of log writes and timer restarts a second, which
+        // is what made his buttons feel laggy (2026-11-29 log flood).
+        // Coalesce: at most 4 timer bumps a second still keeps the
+        // controls awake through any drag.
+        let now = Date()
+        if now.timeIntervalSince(lastPokeAt) >= 0.25 {
+            lastPokeAt = now
+            PLog.add("pokeControls 控件显示")
+            controlsGeneration += 1
+        }
+    }
+
+    private func typeZH(_ t: String) -> String {
+        switch t {
+        case "Movie": return "电影"
+        case "Episode": return "剧集单集"
+        case "Series": return "剧集"
+        default: return t
+        }
+    }
+
+    private func stateZH(_ s: KSPlayerState) -> String {
+        switch s {
+        case .initialized: return "初始化"
+        case .preparing: return "准备中"
+        case .readyToPlay: return "可以播放"
+        case .buffering: return "缓冲中"
+        case .bufferFinished: return "缓冲完成"
+        case .paused: return "已暂停"
+        case .playedToTheEnd: return "播放结束"
+        case .error: return "播放出错"
+        default: return "\(s)"
+        }
     }
 
     private func reloadTracks() {
@@ -856,6 +891,8 @@ struct PlayerScreen: View {
         if audioTracks.isEmpty && subtitleTracks.isEmpty {
             reloadTracks()
         }
+        let sel = coordinator.subtitleModel.selectedSubtitleInfo
+        PLog.add("字幕状态 选中=\(sel?.name ?? "无") 当前句数=\(coordinator.subtitleModel.parts.count)")
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,

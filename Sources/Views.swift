@@ -1683,6 +1683,7 @@ struct AccountView: View {
     @State private var savedTip = false
     @State private var editing = false
     @State private var counts: EmbyClient.ItemCounts?
+    @AppStorage("emby_note") private var note = ""
 
     var body: some View {
         ZStack {
@@ -1792,6 +1793,17 @@ struct AccountView: View {
                             .foregroundColor(Color(UIColor.label).opacity(0.6))
                     }
                 }
+                Divider().overlay(Color(UIColor.label).opacity(0.25))
+                acctField(icon: "note.text") {
+                    if editing {
+                        TextField("", text: $note, prompt: Text("备注，如：主账号 / 家里服务器").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            .textInputAutocapitalization(.never)
+                    } else {
+                        Text(note.isEmpty ? "无备注" : note)
+                            .foregroundColor(note.isEmpty ? Color(UIColor.label).opacity(0.45) : Color(UIColor.label))
+                            .lineLimit(1)
+                    }
+                }
             }
             if editing {
                 HStack(spacing: 12) {
@@ -1823,7 +1835,7 @@ struct AccountView: View {
                     .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
                 }
             } else {
-                Text("点右上角「编辑」后才能修改服务器、账号和密码。")
+                Text("点右上角「编辑」后才能修改服务器、账号、密码和备注（备注改完即存，不用输密码）。")
                     .font(.caption)
                     .foregroundColor(Color(UIColor.label).opacity(0.55))
             }
