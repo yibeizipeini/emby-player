@@ -61,6 +61,7 @@ struct PlayerScreen: View {
     @State private var showOverview = false
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
+    @State private var showMore = false
     @State private var showSubtitles = false
     @State private var showSubtitleSettings = false
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
@@ -242,6 +243,12 @@ struct PlayerScreen: View {
                     .zIndex(11)
                     .onAppear { PLog.add("字幕设置面板已显示") }
             }
+            if showMore {
+                morePanel
+                    .transition(.opacity)
+                    .zIndex(11)
+                    .onAppear { PLog.add("更多面板已显示") }
+            }
         }
         .task(id: controlsGeneration) {
             // A newer poke cancels this task. A cancelled sleep must NOT
@@ -255,7 +262,7 @@ struct PlayerScreen: View {
                 PLog.add("自动隐藏计时被取消（不隐藏）")
                 return
             }
-            if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings {
+            if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore {
                 PLog.add("自动隐藏计时到点，隐藏控件")
                 withAnimation { showControls = false }
             }
@@ -466,50 +473,11 @@ struct PlayerScreen: View {
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
-        .padding(14)
-        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 26))
     }
 
     private var moreMenu: some View {
-        Menu {
-            // Playback rate and the episode picker live here now
-            // (moved out of the bottom row in v2.29, his call).
-            Menu {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                    Button {
-                        rate = Float(r)
-                        coordinator.playerLayer?.player.playbackRate = Float(r)
-                        pokeControls()
-                    } label: {
-                        if Float(r) == rate {
-                            Label(rateText(r) + "×", systemImage: "checkmark")
-                        } else {
-                            Text(rateText(r) + "×")
-                        }
-                    }
-                }
-            } label: {
-                Label("倍速 · \(rateText(Double(rate)))×", systemImage: "gauge.with.dots.needle.33percent")
-            }
-            if currentItem.type == "Episode" || currentItem.SeriesId != nil {
-                Button {
-                    openEpisodePicker()
-                } label: {
-                    Label("选集", systemImage: "list.bullet")
-                }
-            }
-            Button {
-                openSubtitleSettings()
-            } label: {
-                Label("字幕设置", systemImage: "slider.horizontal.3")
-            }
-            if currentItem.Overview?.isEmpty == false {
-                Button {
-                    showOverview = true
-                } label: {
-                    Label("简介", systemImage: "text.alignleft")
-                }
-            }
+        Button {
+            openMore()
         } label: {
             Image(systemName: "ellipsis")
                 .font(.subheadline)
@@ -517,23 +485,124 @@ struct PlayerScreen: View {
                 .frame(width: 36, height: 34)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
-    private var overviewSheet: some View {
-        NavigationStack {
-            ScrollView {
-                Text(currentItem.Overview ?? "")
-                    .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle("简介")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { showOverview = false }
+    private func openMore() {
+        PLog.add("打开更多面板")
+        pokeControls()
+        withAnimation(.easeOut(duration: 0.2)) { showMore = true }
+    }
+
+    private func closeMore() {
+        withAnimation(.easeInOut(duration: 0.25)) { showMore = false }
+        pokeControls()
+    }
+
+    private var morePanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeMore() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ellipsis.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                        Text("更多")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            closeMore()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.14), in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("倍速")
+                            .font(.caption).bold()
+                            .foregroundColor(.white.opacity(0.55))
+                        HStack(spacing: 8) {
+                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                                Button {
+                                    rate = Float(r)
+                                    coordinator.playerLayer?.player.playbackRate = Float(r)
+                                    pokeControls()
+                                } label: {
+                                    Text(rateText(r) + "×")
+                                        .font(.caption).bold()
+                                        .foregroundColor(Float(r) == rate ? .black : .white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8)
+                                        .background(Float(r) == rate ? Color.white : Color.white.opacity(0.14))
+                                        .clipShape(Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                    moreActionRow(icon: "list.bullet", title: "选集",
+                                  show: currentItem.type == "Episode" || currentItem.SeriesId != nil) {
+                        closeMore()
+                        openEpisodePicker()
+                    }
+                    moreActionRow(icon: "slider.horizontal.3", title: "字幕设置", show: true) {
+                        closeMore()
+                        openSubtitleSettings()
+                    }
+                    moreActionRow(icon: "text.alignleft", title: "简介",
+                                  show: currentItem.Overview?.isEmpty == false) {
+                        closeMore()
+                        showOverview = true
+                    }
+                    Spacer()
                 }
+                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(maxHeight: .infinity)
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func moreActionRow(icon: String, title: String, show: Bool, action: @escaping () -> Void) -> some View {
+        if show {
+            Button {
+                action()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: icon)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.85))
+                        .frame(width: 22)
+                    Text(title)
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2).bold()
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

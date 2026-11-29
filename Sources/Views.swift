@@ -700,6 +700,7 @@ struct SeriesView: View {
 struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     let item: EmbyItem
     @State private var detail: EmbyItem?
     @State private var rootItem: EmbyItem?
@@ -722,7 +723,7 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
+            detailGradientBackground
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     posterHeader
@@ -777,36 +778,37 @@ struct DetailView: View {
     // image size (1920 wide) has no way to push the bottom row off-screen,
     // which is what three rounds of GeometryReader/ZStack framing failed
     // to prevent.
+    // MARK: page background (fixed gradient, not poster-derived)
+
+    private var detailGradientBackground: some View {
+        LinearGradient(
+            colors: colorScheme == .light
+                ? [Color(red: 0.84, green: 0.88, blue: 0.98),
+                   Color(red: 0.93, green: 0.95, blue: 1.0),
+                   Color(red: 0.98, green: 0.98, blue: 1.0)]
+                : [Color(red: 0.09, green: 0.10, blue: 0.17),
+                   Color(red: 0.04, green: 0.04, blue: 0.08),
+                   Color.black],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
+    }
+
     // MARK: poster header (reference layout: poster card, centred
     // logo + meta line, action row below in playBlock)
 
     private var posterHeader: some View {
         VStack(spacing: 14) {
             ZStack(alignment: .bottom) {
-                GeometryReader { geo in
-                    if let url = client.imageURL(current, maxHeight: 1200) {
-                        AsyncImage(url: url) { phase in
-                            if let img = phase.image {
-                                img.resizable().scaledToFill()
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .clipped()
-                            } else {
-                                Color(UIColor.label).opacity(0.08)
-                            }
-                        }
-                    } else {
-                        BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    }
-                }
+                BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
                 LinearGradient(colors: [.clear, .black.opacity(0.45)],
                                startPoint: .center, endPoint: .bottom)
                 TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 14)
             }
-            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
             if !metaLine.isEmpty {
                 Text(metaLine)
                     .font(.subheadline)
@@ -2290,7 +2292,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.36")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.37")
                     }
                     .glassCard(cornerRadius: 14)
 
