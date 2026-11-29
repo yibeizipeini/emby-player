@@ -125,6 +125,7 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            chrome
             if showEpisodes {
                 episodePanel
                     .transition(.move(edge: .trailing))
