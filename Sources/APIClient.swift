@@ -80,6 +80,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         let PlaybackPositionTicks: Int64?
         let Played: Bool?
         let PlayedPercentage: Double?
+        let IsFavorite: Bool?
     }
 
     var resumeTicks: Int64 {
@@ -94,10 +95,28 @@ struct EmbyMediaStream: Decodable, Hashable {
     let Channels: Int?
     let Language: String?
     let DisplayTitle: String?
+    let BitRate: Int?
+    let AverageFrameRate: Double?
+    let RealFrameRate: Double?
+    let Profile: String?
+    let Level: Double?
+    let AspectRatio: String?
+    let VideoRange: String?
+    let ColorSpace: String?
+    let ColorTransfer: String?
+    let ColorPrimaries: String?
+    let BitDepth: Int?
+    let SampleRate: Int?
+    let IsDefault: Bool?
+    let IsForced: Bool?
+    let IsExternal: Bool?
     let type: String?
 
     enum CodingKeys: String, CodingKey {
         case Codec, Width, Height, Channels, Language, DisplayTitle
+        case BitRate, AverageFrameRate, RealFrameRate, Profile, Level
+        case AspectRatio, VideoRange, ColorSpace, ColorTransfer, ColorPrimaries
+        case BitDepth, SampleRate, IsDefault, IsForced, IsExternal
         case type = "Type"
     }
 }
@@ -108,6 +127,8 @@ struct EmbyMediaSource: Decodable, Hashable {
     let Size: Int64?
     let Container: String?
     let Bitrate: Int?
+    let Path: String?
+    let RunTimeTicks: Int64?
     let MediaStreams: [EmbyMediaStream]?
 }
 
@@ -197,6 +218,17 @@ final class EmbyClient: ObservableObject {
         d.removeObject(forKey: "emby_token")
         d.removeObject(forKey: "emby_userid")
         d.removeObject(forKey: "emby_base")
+    }
+
+    // MARK: - Favorite
+
+    func setFavorite(itemId: String, favorite: Bool) async throws {
+        let req = makeRequest(path: "/Users/\(userId)/FavoriteItems/\(itemId)", method: favorite ? "POST" : "DELETE")
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "收藏操作失败"])
+        }
     }
 
     // MARK: - Library

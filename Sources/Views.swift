@@ -736,6 +736,7 @@ struct DetailView: View {
     @State private var overviewExpanded = false
     @State private var playItem: EmbyItem?
     @State private var logoURL: URL?
+    @State private var isFavorite = false
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
@@ -781,7 +782,7 @@ struct DetailView: View {
     private var header: some View {
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: 460)
+            .frame(height: 430)
             .overlay { backdropImage }
             .overlay {
                 LinearGradient(colors: [.clear, .black.opacity(0.30), Color(UIColor.systemBackground)],
@@ -869,18 +870,21 @@ struct DetailView: View {
     private var playBlock: some View {
         if let target = playTarget {
             VStack(alignment: .leading, spacing: 10) {
-                Button {
-                    playItem = target
-                } label: {
-                    Label(playLabel(target), systemImage: "play.fill")
-                        .font(.headline)
-                        .foregroundColor(Color(UIColor.systemBackground))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Color(UIColor.label))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                HStack(spacing: 12) {
+                    Button {
+                        playItem = target
+                    } label: {
+                        Label(playLabel(target), systemImage: "play.fill")
+                            .font(.headline)
+                            .foregroundColor(Color(UIColor.systemBackground))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color(UIColor.label))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    favoriteButton
                 }
-                .buttonStyle(.plain)
                 if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
                     let frac = min(1, Double(target.resumeTicks) / Double(total))
                     VStack(alignment: .leading, spacing: 5) {
@@ -901,6 +905,37 @@ struct DetailView: View {
                         .foregroundColor(Color(UIColor.label).opacity(0.6))
                     }
                 }
+            }
+        }
+    }
+
+    private var favoriteButton: some View {
+        Button {
+            toggleFavorite()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(isFavorite ? .red : Color(UIColor.label))
+                Text(isFavorite ? "已收藏" : "收藏")
+                    .font(.caption2)
+                    .foregroundColor(Color(UIColor.label).opacity(0.75))
+            }
+            .frame(width: 58, height: 48)
+            .glassCard(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleFavorite() {
+        let targetId = current.Id
+        let newValue = !isFavorite
+        isFavorite = newValue
+        Task {
+            do {
+                try await client.setFavorite(itemId: targetId, favorite: newValue)
+            } catch {
+                isFavorite = !newValue
             }
         }
     }
@@ -930,6 +965,7 @@ struct DetailView: View {
                 Text(ov)
                     .font(.body)
                     .foregroundStyle(Color(UIColor.label).opacity(0.92))
+                    .lineSpacing(4)
                     .lineLimit(overviewExpanded ? nil : 4)
                 Button(overviewExpanded ? "收起" : "展开") {
                     overviewExpanded.toggle()
@@ -1082,76 +1118,197 @@ struct DetailView: View {
 
     @ViewBuilder
     private var resourceBlock: some View {
-        if current.MediaSources?.first != nil || !isSeries {
+        let sources = current.MediaSources ?? []
+        if !sources.isEmpty || !isSeries {
             VStack(alignment: .leading, spacing: 10) {
-                Text("资源详情")
-                    .font(.headline)
-                    .foregroundStyle(Color(UIColor.label))
-                if let src = current.MediaSources?.first {
-                    VStack(spacing: 0) {
-                        resourceRow("状态", "有资源 · 可播放", green: true)
-                        if let s = src.Size, s > 0 {
-                            resourceRow("文件大小", ByteCountFormatter.string(fromByteCount: s, countStyle: .file))
-                        }
-                        if let c = src.Container, !c.isEmpty {
-                            resourceRow("格式", c.uppercased())
-                        }
-                        if let vs = src.MediaStreams?.first(where: { $0.type == "Video" }) {
-                            if let w = vs.Width, let h = vs.Height {
-                                resourceRow("分辨率", "\(w) × \(h)")
-                            }
-                            if let codec = vs.Codec, !codec.isEmpty {
-                                resourceRow("视频编码", codec.uppercased())
-                            }
-                        }
-                        if let b = src.Bitrate, b > 0 {
-                            resourceRow("比特率", String(format: "%.1f Mbps", Double(b) / 1_000_000))
-                        }
-                        if let audio = audioSummary(src) {
-                            resourceRow("音频", audio)
-                        }
-                        if let subs = src.MediaStreams?.filter({ $0.type == "Subtitle" }), !subs.isEmpty {
-                            resourceRow("字幕", "\(subs.count) 条")
-                        }
+                HStack {
+                    Text("资源详情")
+                        .font(.headline)
+                        .foregroundStyle(Color(UIColor.label))
+                    Spacer()
+                    if sources.isEmpty {
+                        Text("暂无资源")
+                            .font(.caption).bold()
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.15))
+                            .clipShape(Capsule())
+                    } else {
+                        Text(sources.count > 1 ? "有资源 · \(sources.count) 个版本" : "有资源")
+                            .font(.caption).bold()
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.15))
+                            .clipShape(Capsule())
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 4)
-                    .glassCard(cornerRadius: 14)
-                } else {
+                }
+                if sources.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundColor(.orange)
-                        Text("暂无可用资源")
+                        Text("服务器上没有可用的媒体文件")
                             .font(.subheadline)
                             .foregroundStyle(Color(UIColor.label))
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .glassCard(cornerRadius: 14)
+                } else {
+                    ForEach(Array(sources.enumerated()), id: \.offset) { _, src in
+                        sourceCard(src)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func audioSummary(_ src: EmbyMediaSource) -> String? {
-        guard let aus = src.MediaStreams?.first(where: { $0.type == "Audio" }) else { return nil }
-        var parts: [String] = []
-        if let codec = aus.Codec, !codec.isEmpty { parts.append(codec.uppercased()) }
-        if let ch = aus.Channels { parts.append("\(ch) 声道") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    private func sourceCard(_ src: EmbyMediaSource) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: "film.stack")
+                    .foregroundStyle(Color(UIColor.label).opacity(0.7))
+                Text(src.Name ?? (src.Container?.uppercased() ?? "视频文件"))
+                    .font(.subheadline).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if let s = src.Size, s > 0 {
+                    Text(ByteCountFormatter.string(fromByteCount: s, countStyle: .file))
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                }
+            }
+            .padding(.bottom, 4)
+            resourceGroup("视频", rows: videoRows(src))
+            resourceGroup("音频", rows: audioRows(src))
+            resourceGroup("字幕", rows: subtitleRows(src))
+            resourceGroup("文件", rows: fileRows(src))
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 14)
     }
 
-    private func resourceRow(_ title: String, _ value: String, green: Bool = false) -> some View {
-        HStack {
+    @ViewBuilder
+    private func resourceGroup(_ title: String, rows: [(String, String)]) -> some View {
+        if !rows.isEmpty {
+            Text(title)
+                .font(.caption).bold()
+                .foregroundColor(Color(UIColor.label).opacity(0.45))
+                .padding(.top, 8)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                resourceRow(row.0, row.1)
+            }
+        }
+    }
+
+    private func resourceRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
             Text(title)
                 .foregroundColor(Color(UIColor.label).opacity(0.55))
             Spacer()
             Text(value)
-                .foregroundStyle(green ? Color.green : Color(UIColor.label))
+                .foregroundStyle(Color(UIColor.label))
+                .multilineTextAlignment(.trailing)
         }
         .font(.subheadline)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func mbpsText(_ bps: Int) -> String {
+        String(format: "%.1f Mbps", Double(bps) / 1_000_000)
+    }
+
+    private func fpsText(_ fps: Double) -> String {
+        if abs(fps - fps.rounded()) < 0.01 { return "\(Int(fps.rounded())) fps" }
+        return String(format: "%.2f fps", fps)
+    }
+
+    private func videoRows(_ src: EmbyMediaSource) -> [(String, String)] {
+        guard let vs = src.MediaStreams?.first(where: { $0.type == "Video" }) else { return [] }
+        var rows: [(String, String)] = []
+        if let w = vs.Width, let h = vs.Height {
+            var t = "\(w) × \(h)"
+            if let ar = vs.AspectRatio, !ar.isEmpty { t += "（\(ar)）" }
+            rows.append(("分辨率", t))
+        }
+        if let codec = vs.Codec, !codec.isEmpty {
+            var t = codec.uppercased()
+            if let p = vs.Profile, !p.isEmpty { t += " · " + p }
+            if let l = vs.Level { t += " @ " + (l == l.rounded() ? String(Int(l)) : String(l)) }
+            rows.append(("视频编码", t))
+        }
+        if let fps = vs.AverageFrameRate ?? vs.RealFrameRate, fps > 0 {
+            rows.append(("帧率", fpsText(fps)))
+        }
+        if let br = vs.BitRate, br > 0 {
+            rows.append(("视频比特率", mbpsText(br)))
+        }
+        if let vr = vs.VideoRange, !vr.isEmpty {
+            rows.append(("动态范围", vr))
+        }
+        var colorParts: [String] = []
+        if let cs = vs.ColorSpace, !cs.isEmpty { colorParts.append(cs) }
+        if let ct = vs.ColorTransfer, !ct.isEmpty { colorParts.append(ct) }
+        if let cp = vs.ColorPrimaries, !cp.isEmpty { colorParts.append(cp) }
+        if !colorParts.isEmpty {
+            rows.append(("色彩", colorParts.joined(separator: " · ")))
+        }
+        if let bd = vs.BitDepth {
+            rows.append(("位深", "\(bd) bit"))
+        }
+        return rows
+    }
+
+    private func audioRows(_ src: EmbyMediaSource) -> [(String, String)] {
+        let audios = (src.MediaStreams ?? []).filter { $0.type == "Audio" }
+        return audios.enumerated().map { i, a in
+            var label = "音轨 \(i + 1)"
+            if let lang = a.Language, !lang.isEmpty { label += " · " + lang }
+            if a.IsDefault == true { label += "（默认）" }
+            var parts: [String] = []
+            if let c = a.Codec, !c.isEmpty { parts.append(c.uppercased()) }
+            if let ch = a.Channels { parts.append("\(ch) 声道") }
+            if let sr = a.SampleRate, sr > 0 {
+                parts.append(sr % 1000 == 0 ? "\(sr / 1000) kHz" : String(format: "%.1f kHz", Double(sr) / 1000))
+            }
+            if let br = a.BitRate, br > 0 { parts.append("\(br / 1000) kbps") }
+            return (label, parts.joined(separator: " · "))
+        }
+    }
+
+    private func subtitleRows(_ src: EmbyMediaSource) -> [(String, String)] {
+        let subs = (src.MediaStreams ?? []).filter { $0.type == "Subtitle" }
+        return subs.enumerated().map { i, s in
+            var label = "字幕 \(i + 1)"
+            if s.IsForced == true { label += " · 强制" }
+            if s.IsDefault == true { label += "（默认）" }
+            var parts: [String] = []
+            if let lang = s.Language, !lang.isEmpty { parts.append(lang) }
+            if let c = s.Codec, !c.isEmpty { parts.append(c.uppercased()) }
+            if s.IsExternal == true { parts.append("外挂") }
+            return (label, parts.joined(separator: " · "))
+        }
+    }
+
+    private func fileRows(_ src: EmbyMediaSource) -> [(String, String)] {
+        var rows: [(String, String)] = []
+        if let c = src.Container, !c.isEmpty {
+            rows.append(("格式", c.uppercased()))
+        }
+        if let b = src.Bitrate, b > 0 {
+            rows.append(("总比特率", mbpsText(b)))
+        }
+        if let t = src.RunTimeTicks, t > 0 {
+            rows.append(("时长", formatDuration(t)))
+        }
+        if let p = src.Path, !p.isEmpty {
+            rows.append(("文件名", (p as NSString).lastPathComponent))
+        }
+        return rows
     }
 
     private func load() async {
@@ -1183,6 +1340,7 @@ struct DetailView: View {
         if logoURL == nil {
             logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
         }
+        isFavorite = current.UserData?.IsFavorite ?? false
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
