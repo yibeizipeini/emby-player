@@ -178,7 +178,7 @@ struct LibraryView: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
                         NavigationLink {
-                            if item.Type == "Series" {
+                            if item.type == "Series" {
                                 SeriesView(series: item)
                             } else {
                                 DetailView(item: item)
@@ -393,7 +393,7 @@ struct SearchView: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(results) { item in
                         NavigationLink {
-                            if item.Type == "Series" {
+                            if item.type == "Series" {
                                 SeriesView(series: item)
                             } else {
                                 DetailView(item: item)
