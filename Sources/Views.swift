@@ -777,8 +777,8 @@ struct DetailView: View {
     @ViewBuilder
     private var castBlock: some View {
         let people = current.People ?? []
-        let directors = people.filter { $0.Type == "Director" }
-        let actors = people.filter { $0.Type == "Actor" }
+        let directors = people.filter { $0.type == "Director" }
+        let actors = people.filter { $0.type == "Actor" }
         let cast = directors + actors
         if !cast.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -857,7 +857,7 @@ struct PersonCell: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(width: 74)
-            Text(person.Type == "Director" ? "导演" : (person.Role ?? ""))
+            Text(person.type == "Director" ? "导演" : (person.Role ?? ""))
                 .font(.caption2)
                 .foregroundColor(.white.opacity(0.6))
                 .lineLimit(1)
