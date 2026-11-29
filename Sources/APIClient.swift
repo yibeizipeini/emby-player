@@ -18,7 +18,15 @@ struct ItemsResult: Decodable {
 struct EmbyItem: Decodable, Identifiable {
     let Id: String
     let Name: String
-    let Type: String
+    let type: String
+
+    var id: String { Id }
+
+    enum CodingKeys: String, CodingKey {
+        case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName
+        case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
+        case type = "Type"
+    }
     let Overview: String?
     let RunTimeTicks: Int64?
     let SeriesName: String?
