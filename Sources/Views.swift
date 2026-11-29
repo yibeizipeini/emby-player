@@ -742,11 +742,11 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         playBlock
                         overviewBlock
-                        trailersBlock
-                        stillsBlock
                         if isSeries {
                             episodesBlock
                         }
+                        trailersBlock
+                        stillsBlock
                         castBlock
                         infoList
                         resourceBlock
@@ -2221,7 +2221,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.28")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.29")
                     }
                     .glassCard(cornerRadius: 14)
 

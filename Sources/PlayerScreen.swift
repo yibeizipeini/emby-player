@@ -58,7 +58,6 @@ struct PlayerScreen: View {
     @State private var isSeeking = false
     @State private var showControls = true
     @State private var systemVolume: Float = AVAudioSession.sharedInstance().outputVolume
-    @State private var isVolumeDragging = false
     @State private var showOverview = false
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
@@ -80,6 +79,7 @@ struct PlayerScreen: View {
     @State private var dragStartLevel: CGFloat = 0
     @State private var dragIsBrightness: Bool = true
     @State private var gestureSeekTarget: Double?
+    @State private var gestureSeekGen: Int = 0
     @State private var gestureLevelIcon: String?
     @State private var gestureLevelValue: CGFloat = 0
     @State private var mediaBadges: [String] = []
@@ -171,6 +171,7 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
+            VStack(spacing: 8) {
             if let t = gestureSeekTarget {
                 HStack(spacing: 7) {
                     Image(systemName: "forward.fill")
@@ -187,7 +188,6 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .glassEffect(.regular, in: Capsule())
-                .allowsHitTesting(false)
             }
             if let icon = gestureLevelIcon {
                 VStack(spacing: 7) {
@@ -206,8 +206,11 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .glassEffect(.regular, in: Capsule())
-                .allowsHitTesting(false)
             }
+                Spacer()
+            }
+            .padding(.top, 64)
+            .allowsHitTesting(false)
             // The chrome MUST be bound to showControls: it was rendered
             // unconditionally, so the state flipped (and logged) on taps
             // and on the auto-hide timer while nothing on screen ever
@@ -268,6 +271,14 @@ struct PlayerScreen: View {
 
     private var chrome: some View {
         ZStack {
+            // Hidden system volume view: the bridge that lets the
+            // gesture volume control actually change the system volume
+            // (it used to ride inside the top-right volume capsule,
+            // removed in v2.29 - volume is gesture-only now).
+            SystemVolumeBridge()
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
             VStack {
                 LinearGradient(colors: [.black.opacity(0.40), .clear],
                                startPoint: .top, endPoint: .bottom)
@@ -307,7 +318,6 @@ struct PlayerScreen: View {
                         .frame(width: 34, height: 34)
                         .glassEffect(.regular, in: Circle())
                         Spacer()
-                        volumeCapsule
                     }
                     statusText
                         .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
@@ -339,61 +349,6 @@ struct PlayerScreen: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-        }
-    }
-
-    private var volumeCapsule: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "speaker.fill")
-                .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.75))
-            GeometryReader { geo in
-                let w = geo.size.width
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.28))
-                        .frame(height: 4)
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: w * CGFloat(systemVolume), height: 4)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 11, height: 11)
-                        .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
-                        .offset(x: w * CGFloat(systemVolume) - 5.5)
-                }
-                .frame(height: 20)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in
-                            isVolumeDragging = true
-                            pokeControls()
-                            let f = Float(min(max(v.location.x / max(w, 1), 0), 1))
-                            systemVolume = f
-                            SystemVolumeSetter.set(f)
-                        }
-                        .onEnded { _ in isVolumeDragging = false }
-                )
-            }
-            .frame(width: 92, height: 20)
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.system(size: 11))
-                .foregroundColor(.white)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
-        .background {
-            // Hidden system volume view: the bridge that lets the
-            // custom slider actually change the system volume.
-            SystemVolumeBridge()
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-                .allowsHitTesting(false)
-        }
-        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume)) { v in
-            if !isVolumeDragging { systemVolume = v }
         }
     }
 
@@ -435,15 +390,8 @@ struct PlayerScreen: View {
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 Spacer()
                 HStack(spacing: 10) {
-                    if currentItem.type == "Episode", currentItem.SeriesId != nil {
-                        episodeButton
-                    }
-                    rateMenu
                     audioMenu
-                    subtitleMenu
-                    if currentItem.Overview?.isEmpty == false {
-                        moreMenu
-                    }
+                    moreMenu
                 }
             }
             HStack(spacing: 10) {
@@ -508,10 +456,43 @@ struct PlayerScreen: View {
 
     private var moreMenu: some View {
         Menu {
-            Button {
-                showOverview = true
+            // Playback rate and the episode picker live here now
+            // (moved out of the bottom row in v2.29, his call).
+            Menu {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
+                    Button {
+                        rate = Float(r)
+                        coordinator.playerLayer?.player.playbackRate = Float(r)
+                        pokeControls()
+                    } label: {
+                        if Float(r) == rate {
+                            Label(rateText(r) + "×", systemImage: "checkmark")
+                        } else {
+                            Text(rateText(r) + "×")
+                        }
+                    }
+                }
             } label: {
-                Label("简介", systemImage: "text.alignleft")
+                Label("倍速 · \(rateText(Double(rate)))×", systemImage: "gauge.with.dots.needle.33percent")
+            }
+            if currentItem.type == "Episode", currentItem.SeriesId != nil {
+                Button {
+                    openEpisodePicker()
+                } label: {
+                    Label("选集", systemImage: "list.bullet")
+                }
+            }
+            Button {
+                openSubtitles()
+            } label: {
+                Label("字幕", systemImage: "captions.bubble")
+            }
+            if currentItem.Overview?.isEmpty == false {
+                Button {
+                    showOverview = true
+                } label: {
+                    Label("简介", systemImage: "text.alignleft")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -537,31 +518,6 @@ struct PlayerScreen: View {
                     Button("完成") { showOverview = false }
                 }
             }
-        }
-    }
-
-    private var rateMenu: some View {
-        Menu {
-            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                Button {
-                    rate = Float(r)
-                    coordinator.playerLayer?.player.playbackRate = Float(r)
-                    pokeControls()
-                } label: {
-                    if Float(r) == rate {
-                        Label(rateText(r) + "×", systemImage: "checkmark")
-                    } else {
-                        Text(rateText(r) + "×")
-                    }
-                }
-            }
-        } label: {
-            Text(rateText(Double(rate)) + "×")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
         }
     }
 
@@ -596,22 +552,6 @@ struct PlayerScreen: View {
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
         }
     }
-
-    private var subtitleMenu: some View {
-        Button {
-            openSubtitles()
-        } label: {
-            Image(systemName: "captions.bubble")
-                .font(.subheadline)
-                .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Subtitle picker (custom panel, not a SwiftUI Menu)
 
     // The system Menu's checkmark never reflected the live selection
     // (his report across v2.19-v2.22), while the 2026-11-29 log proved
@@ -655,7 +595,7 @@ struct PlayerScreen: View {
                     .padding(.vertical, 12)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            subtitleRow(title: "关闭字幕", icon: "eye.slash", selected: selectedSubID == nil) {
+                            subtitleRow(title: "关闭字幕", icon: nil, selected: selectedSubID == nil) {
                                 coordinator.subtitleModel.selectedSubtitleInfo = nil
                                 selectedSubID = nil
                                 PLog.add("关闭字幕")
@@ -884,24 +824,6 @@ struct PlayerScreen: View {
 
 
     // MARK: - Episode picker
-
-    private var episodeButton: some View {
-        Button {
-            openEpisodePicker()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "list.bullet")
-                Text("选集")
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundColor(.white)
-            .padding(.horizontal, 11)
-            .frame(height: 34)
-            .glassEffect(.regular.tint(.black.opacity(0.25)), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
 
     private func openEpisodePicker() {
         pokeControls()
@@ -1186,9 +1108,11 @@ struct PlayerScreen: View {
         seek(to: target)
         gestureSeekTarget = target
         pokeControls()
+        gestureSeekGen += 1
+        let gen = gestureSeekGen
         Task {
             try? await Task.sleep(nanoseconds: 650_000_000)
-            if dragKind == 0 { gestureSeekTarget = nil }
+            if dragKind == 0, gestureSeekGen == gen { gestureSeekTarget = nil }
         }
     }
 
