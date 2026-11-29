@@ -1,5 +1,13 @@
 import SwiftUI
 
+/// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
+func formatDuration(_ ticks: Int64) -> String {
+    let totalMinutes = Int(ticks / 10_000_000 / 60)
+    let h = totalMinutes / 60
+    let m = totalMinutes % 60
+    return h > 0 ? "\(h)小时\(m)分" : "\(m)分钟"
+}
+
 // MARK: - Login
 
 struct LoginView: View {
@@ -103,54 +111,264 @@ struct LoginView: View {
     }
 }
 
-// MARK: - Home (media libraries)
+// MARK: - Item destination (movies, series and episodes all use DetailView)
+
+struct ItemDestination: View {
+    let item: EmbyItem
+
+    var body: some View {
+        DetailView(item: item)
+    }
+}
+
+// MARK: - Home (poster wall)
 
 struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
-    @State private var views: [EmbyItem] = []
+    @State private var resume: [EmbyItem] = []
+    @State private var latest: [EmbyItem] = []
+    @State private var latestMovies: [EmbyItem] = []
+    @State private var latestSeries: [EmbyItem] = []
+    @State private var topRated: [EmbyItem] = []
+    @State private var heroIndex = 0
     @State private var errorText = ""
+
+    private let heroTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+
+    private var heroItems: [EmbyItem] {
+        let withBackdrop = latest.filter { !($0.BackdropImageTags?.isEmpty ?? true) }
+        return Array((withBackdrop.isEmpty ? latest : withBackdrop).prefix(5))
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 AppBackground()
-                List {
-                    if !errorText.isEmpty {
-                        Text(errorText).foregroundColor(.red).font(.footnote)
-                    }
-                    ForEach(views) { v in
-                        NavigationLink {
-                            LibraryView(folder: v)
-                        } label: {
-                            Label(v.Name, systemImage: "folder.fill")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if !errorText.isEmpty {
+                            Text(errorText)
+                                .foregroundColor(.red)
+                                .font(.footnote)
+                                .padding(.horizontal)
                         }
-                    }
-                    Section {
-                        NavigationLink {
-                            SearchView()
-                        } label: {
-                            Label("搜索影片", systemImage: "magnifyingglass")
+                        if !heroItems.isEmpty {
+                            hero
                         }
-                    }
-                    Section {
+                        rows
                         Button(role: .destructive) {
                             client.logout()
                         } label: {
                             Text("退出登录（\(client.username)）")
+                                .font(.footnote)
                         }
+                        .padding(.horizontal)
+                    }
+                    .padding(.vertical)
+                }
+            }
+            .navigationTitle("首页")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SearchView()
+                    } label: {
+                        Image(systemName: "magnifyingglass")
                     }
                 }
-                .scrollContentBackground(.hidden)
             }
-            .navigationTitle("媒体库")
             .task { await load() }
             .refreshable { await load() }
+            .onReceive(heroTimer) { _ in
+                guard heroItems.count > 1 else { return }
+                withAnimation {
+                    heroIndex = (heroIndex + 1) % heroItems.count
+                }
+            }
+        }
+    }
+
+    private var hero: some View {
+        TabView(selection: $heroIndex) {
+            ForEach(Array(heroItems.enumerated()), id: \.element.id) { idx, item in
+                NavigationLink {
+                    ItemDestination(item: item)
+                } label: {
+                    HeroCell(item: item)
+                }
+                .buttonStyle(.plain)
+                .tag(idx)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .always))
+        .frame(height: 240)
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if !resume.isEmpty {
+            PosterRow(title: "继续观看", items: resume, gridTitle: "继续观看") {
+                try await client.fetchResume(limit: 60)
+            }
+        }
+        if !latest.isEmpty {
+            PosterRow(title: "最新入库", items: latest, gridTitle: "最新入库") {
+                try await client.fetchLatest(types: "Movie,Series", limit: 60)
+            }
+        }
+        if !latestMovies.isEmpty {
+            PosterRow(title: "最新电影", items: latestMovies, gridTitle: "最新电影") {
+                try await client.fetchLatest(types: "Movie", limit: 60)
+            }
+        }
+        if !latestSeries.isEmpty {
+            PosterRow(title: "最新剧集", items: latestSeries, gridTitle: "最新剧集") {
+                try await client.fetchLatest(types: "Series", limit: 60)
+            }
+        }
+        if !topRated.isEmpty {
+            PosterRow(title: "热门推荐", items: topRated, gridTitle: "热门推荐") {
+                try await client.fetchTopRated(limit: 60)
+            }
         }
     }
 
     private func load() async {
+        resume = (try? await client.fetchResume()) ?? []
+        latest = (try? await client.fetchLatest(types: "Movie,Series")) ?? []
+        latestMovies = (try? await client.fetchLatest(types: "Movie")) ?? []
+        latestSeries = (try? await client.fetchLatest(types: "Series")) ?? []
+        topRated = (try? await client.fetchTopRated()) ?? []
+        if resume.isEmpty && latest.isEmpty && latestMovies.isEmpty && latestSeries.isEmpty && topRated.isEmpty {
+            errorText = "加载失败或媒体库为空，下拉重试"
+        } else {
+            errorText = ""
+        }
+    }
+}
+
+struct HeroCell: View {
+    @EnvironmentObject var client: EmbyClient
+    let item: EmbyItem
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let url = client.backdropURL(item) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+            } else {
+                Color.white.opacity(0.08)
+            }
+            LinearGradient(colors: [.clear, .black.opacity(0.78)],
+                           startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.Name)
+                    .font(.title3).bold()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if let y = item.ProductionYear {
+                        Text(String(y))
+                    }
+                    if let r = item.CommunityRating {
+                        Text("★ \(String(format: "%.1f", r))")
+                    }
+                    if item.type == "Series" {
+                        Text("剧集")
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.85))
+            }
+            .padding()
+            .padding(.bottom, 12)
+        }
+        .frame(height: 240)
+        .frame(maxWidth: .infinity)
+        .clipped()
+    }
+}
+
+struct PosterRow: View {
+    let title: String
+    let items: [EmbyItem]
+    let gridTitle: String
+    let loader: () async throws -> [EmbyItem]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.title3).bold()
+                    .foregroundStyle(.white)
+                Spacer()
+                NavigationLink {
+                    PosterGridView(title: gridTitle, loader: loader)
+                } label: {
+                    Text("查看全部")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.75))
+                }
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink {
+                            ItemDestination(item: item)
+                        } label: {
+                            PosterCell(item: item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+struct PosterGridView: View {
+    let title: String
+    let loader: () async throws -> [EmbyItem]
+    @State private var items: [EmbyItem] = []
+    @State private var errorText = ""
+
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12)]
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                if !errorText.isEmpty {
+                    Text(errorText).foregroundColor(.red).font(.footnote).padding()
+                }
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(items) { item in
+                        NavigationLink {
+                            ItemDestination(item: item)
+                        } label: {
+                            PosterCell(item: item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle(title)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
         do {
-            views = try await client.fetchViews()
+            items = try await loader()
             errorText = ""
         } catch {
             errorText = "加载失败：\(error.localizedDescription)"
@@ -158,7 +376,7 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Library grid
+// MARK: - Library grid (folder based, kept for reuse)
 
 struct LibraryView: View {
     @EnvironmentObject var client: EmbyClient
@@ -178,11 +396,7 @@ struct LibraryView: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
                         NavigationLink {
-                            if item.type == "Series" {
-                                SeriesView(series: item)
-                            } else {
-                                DetailView(item: item)
-                            }
+                            ItemDestination(item: item)
                         } label: {
                             PosterCell(item: item)
                         }
@@ -255,7 +469,7 @@ struct PosterCell: View {
     }
 }
 
-// MARK: - Series episodes
+// MARK: - Series episodes (legacy list page, kept for reuse)
 
 struct SeriesView: View {
     @EnvironmentObject var client: EmbyClient
@@ -309,70 +523,420 @@ struct SeriesView: View {
     }
 }
 
-// MARK: - Detail + play
+// MARK: - Detail (movie / series / episode, redesigned)
 
 struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
-    @State private var showPlayer = false
+    @State private var detail: EmbyItem?
+    @State private var episodes: [EmbyItem] = []
+    @State private var overviewExpanded = false
+    @State private var playItem: EmbyItem?
+
+    private var current: EmbyItem { detail ?? item }
+    private var isSeries: Bool { current.type == "Series" }
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let url = client.imageURL(item, maxHeight: 900) {
-                        AsyncImage(url: url) { img in
-                            img.resizable().scaledToFit()
-                        } placeholder: {
-                            Color.white.opacity(0.12).frame(height: 300)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    Text(item.Name).font(.title2).bold().foregroundStyle(.white)
-                    HStack(spacing: 12) {
-                        if let y = item.ProductionYear { Text(String(y)) }
-                        if let t = item.RunTimeTicks {
-                            Text(durationText(t))
-                        }
-                        if item.resumeTicks > 0 {
-                            Text("续播 \(durationText(item.resumeTicks))").foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    VStack(alignment: .leading, spacing: 18) {
+                        titleBlock
+                        playBlock
+                        overviewBlock
+                        castBlock
+                        if isSeries {
+                            episodesBlock
                         }
                     }
-                    .font(.subheadline)
-                    .foregroundColor(.white.opacity(0.7))
-                    if let ov = item.Overview, !ov.isEmpty {
-                        Text(ov)
-                            .font(.body)
-                            .foregroundStyle(.white)
-                            .padding(14)
-                            .glassCard(cornerRadius: 16)
-                    }
-                    Button {
-                        showPlayer = true
-                    } label: {
-                        Label(item.resumeTicks > 0 ? "继续播放" : "播放", systemImage: "play.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.glassProminent)
+                    .padding(.horizontal)
+                    .padding(.top, 16)
+                    .padding(.bottom, 28)
                 }
-                .padding()
             }
         }
-        .navigationTitle(item.SeriesName ?? item.Name)
+        .navigationTitle(current.SeriesName ?? current.Name)
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $showPlayer) {
-            PlayerScreen(item: item)
+        .fullScreenCover(item: $playItem) { p in
+            PlayerScreen(item: p)
+        }
+        .task { await load() }
+    }
+
+    // MARK: header: backdrop banner + poster overlay
+
+    private var header: some View {
+        ZStack(alignment: .bottomLeading) {
+            backdropImage
+            LinearGradient(colors: [.clear, .black.opacity(0.45), .black.opacity(0.88)],
+                           startPoint: .top, endPoint: .bottom)
+            HStack(alignment: .bottom, spacing: 12) {
+                posterThumb
+                if let r = current.CommunityRating {
+                    Text("★ \(String(format: "%.1f", r))")
+                        .font(.subheadline).bold()
+                        .foregroundColor(.yellow)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .glassChip()
+                }
+                Spacer()
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 12)
+        }
+        .frame(height: 250)
+        .frame(maxWidth: .infinity)
+        .clipped()
+    }
+
+    private var backdropImage: some View {
+        Group {
+            if let url = client.backdropURL(current) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+            } else {
+                Color.white.opacity(0.08)
+            }
+        }
+        .frame(height: 250)
+        .frame(maxWidth: .infinity)
+        .clipped()
+    }
+
+    private var posterThumb: some View {
+        Group {
+            if let url = client.imageURL(current, maxHeight: 400) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.12)
+                    }
+                }
+            } else {
+                Color.white.opacity(0.12)
+                    .overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.6)))
+            }
+        }
+        .frame(width: 92, height: 138)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.55), radius: 10, x: 0, y: 5)
+    }
+
+    // MARK: title + meta + genres
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(current.Name)
+                .font(.title).bold()
+                .foregroundStyle(.white)
+            if !metaParts.isEmpty {
+                Text(metaParts.joined(separator: " · "))
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.72))
+            }
+            if let genres = current.Genres, !genres.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(genres, id: \.self) { g in
+                            Text(g)
+                                .font(.caption)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassChip()
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private func durationText(_ ticks: Int64) -> String {
-        let totalMinutes = Int(ticks / 10_000_000 / 60)
-        let h = totalMinutes / 60
-        let m = totalMinutes % 60
-        return h > 0 ? "\(h)小时\(m)分" : "\(m)分钟"
+    private var metaParts: [String] {
+        var parts: [String] = []
+        if let y = current.ProductionYear {
+            parts.append(String(y))
+        }
+        if let t = current.RunTimeTicks, t > 0 {
+            parts.append(formatDuration(t))
+        }
+        if let r = current.CommunityRating {
+            parts.append("★ \(String(format: "%.1f", r))")
+        }
+        if let q = qualityText {
+            parts.append(q)
+        }
+        return parts
+    }
+
+    private var qualityText: String? {
+        if let h = current.Height {
+            if h >= 2000 { return "4K" }
+            if h >= 1000 { return "1080P" }
+            if h >= 700 { return "720P" }
+            return nil
+        }
+        if let w = current.Width {
+            if w >= 3800 { return "4K" }
+            if w >= 1900 { return "1080P" }
+            if w >= 1200 { return "720P" }
+        }
+        return nil
+    }
+
+    // MARK: play button + resume progress
+
+    private var playTarget: EmbyItem? {
+        if isSeries {
+            if episodes.isEmpty { return nil }
+            if let r = episodes.first(where: { $0.resumeTicks > 0 }) { return r }
+            if let u = episodes.first(where: { $0.UserData?.Played != true }) { return u }
+            return episodes.first
+        }
+        return current
+    }
+
+    @ViewBuilder
+    private var playBlock: some View {
+        if let target = playTarget {
+            VStack(alignment: .leading, spacing: 9) {
+                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.25)).frame(height: 4)
+                            Capsule().fill(Color.red)
+                                .frame(width: geo.size.width * CGFloat(target.resumeTicks) / CGFloat(total), height: 4)
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                Button {
+                    playItem = target
+                } label: {
+                    Label(playLabel(target), systemImage: "play.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private func playLabel(_ target: EmbyItem) -> String {
+        var prefix = ""
+        if isSeries {
+            if let s = target.ParentIndexNumber, let e = target.IndexNumber {
+                prefix = "第\(s)季第\(e)集 · "
+            }
+        }
+        if target.resumeTicks > 0, let total = target.RunTimeTicks, total > target.resumeTicks {
+            let remainMinutes = max(1, Int((total - target.resumeTicks) / 10_000_000 / 60))
+            return "\(prefix)继续播放 · 还剩 \(remainMinutes) 分钟"
+        }
+        return "\(prefix)播放"
+    }
+
+    // MARK: overview
+
+    private var overviewBlock: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("简介")
+                .font(.headline)
+                .foregroundStyle(.white)
+            if let ov = current.Overview, !ov.isEmpty {
+                Text(ov)
+                    .font(.body)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(overviewExpanded ? nil : 4)
+                Button(overviewExpanded ? "收起" : "展开") {
+                    overviewExpanded.toggle()
+                }
+                .font(.caption)
+            } else {
+                Text("暂无简介")
+                    .font(.body)
+                    .foregroundColor(.white.opacity(0.5))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassCard(cornerRadius: 16)
+    }
+
+    // MARK: cast
+
+    @ViewBuilder
+    private var castBlock: some View {
+        let people = current.People ?? []
+        let directors = people.filter { $0.Type == "Director" }
+        let actors = people.filter { $0.Type == "Actor" }
+        let cast = directors + actors
+        if !cast.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("演职人员")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(cast) { person in
+                            PersonCell(person: person)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: episodes (series only)
+
+    @ViewBuilder
+    private var episodesBlock: some View {
+        if !episodes.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("剧集")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                VStack(spacing: 10) {
+                    ForEach(episodes) { ep in
+                        NavigationLink {
+                            DetailView(item: ep)
+                        } label: {
+                            EpisodeRow(episode: ep)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        if let d = try? await client.fetchItemDetail(id: item.Id) {
+            detail = d
+        }
+        if item.type == "Series" {
+            episodes = (try? await client.fetchEpisodes(seriesId: item.Id)) ?? []
+        }
+    }
+}
+
+struct PersonCell: View {
+    @EnvironmentObject var client: EmbyClient
+    let person: EmbyPerson
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Group {
+                if let url = client.personImageURL(person) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().scaledToFill()
+                        default:
+                            placeholder
+                        }
+                    }
+                } else {
+                    placeholder
+                }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(Circle())
+            Text(person.Name ?? "")
+                .font(.caption)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(width: 74)
+            Text(person.Type == "Director" ? "导演" : (person.Role ?? ""))
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.6))
+                .lineLimit(1)
+                .frame(width: 74)
+        }
+    }
+
+    private var placeholder: some View {
+        Circle()
+            .fill(Color.white.opacity(0.15))
+            .overlay(
+                Text(String((person.Name ?? "?").prefix(1)))
+                    .font(.title3)
+                    .foregroundColor(.white)
+            )
+    }
+}
+
+struct EpisodeRow: View {
+    @EnvironmentObject var client: EmbyClient
+    let episode: EmbyItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let url = client.imageURL(episode, maxHeight: 200) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().scaledToFill()
+                        default:
+                            Color.white.opacity(0.12)
+                        }
+                    }
+                } else {
+                    Color.white.opacity(0.12)
+                        .overlay(Image(systemName: "play.rectangle").foregroundColor(.white.opacity(0.6)))
+                }
+            }
+            .frame(width: 112, height: 63)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    if let t = episode.RunTimeTicks, t > 0 {
+                        Text(formatDuration(t))
+                    }
+                    if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                        Text("看到 \(Int(pct))%")
+                            .foregroundColor(.orange)
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.62))
+                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.25)).frame(width: 110, height: 3)
+                        Capsule().fill(Color.red).frame(width: 110 * CGFloat(pct) / 100, height: 3)
+                    }
+                }
+            }
+            Spacer()
+            if episode.UserData?.Played == true {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+            }
+        }
+        .padding(10)
+        .glassCard(cornerRadius: 14)
+    }
+
+    private var title: String {
+        if let s = episode.ParentIndexNumber, let e = episode.IndexNumber {
+            return "第\(s)季 第\(e)集 · \(episode.Name)"
+        }
+        return episode.Name
     }
 }
 
@@ -393,11 +957,7 @@ struct SearchView: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(results) { item in
                         NavigationLink {
-                            if item.type == "Series" {
-                                SeriesView(series: item)
-                            } else {
-                                DetailView(item: item)
-                            }
+                            ItemDestination(item: item)
                         } label: {
                             PosterCell(item: item)
                         }
