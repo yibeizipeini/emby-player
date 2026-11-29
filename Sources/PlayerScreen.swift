@@ -563,10 +563,19 @@ struct PlayerScreen: View {
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitles() }
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "captions.bubble.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
                         Text("字幕")
                             .font(.headline)
                             .foregroundColor(.white)
+                        if !subtitleInfos.isEmpty {
+                            Text("\(subtitleInfos.count) 条")
+                                .font(.caption).bold()
+                                .foregroundColor(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
                         Spacer()
                         Button {
                             closeSubtitles()
@@ -583,8 +592,8 @@ struct PlayerScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            subtitleRow(title: "关闭", selected: selectedSubID == nil) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            subtitleRow(title: "关闭字幕", icon: "eye.slash", selected: selectedSubID == nil) {
                                 coordinator.subtitleModel.selectedSubtitleInfo = nil
                                 selectedSubID = nil
                                 PLog.add("关闭字幕")
@@ -592,93 +601,131 @@ struct PlayerScreen: View {
                                 pokeControls()
                             }
                             if subtitleInfos.isEmpty {
-                                Text("无可选字幕")
-                                    .font(.subheadline)
-                                    .foregroundColor(.white.opacity(0.55))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
+                                VStack(spacing: 8) {
+                                    Image(systemName: "captions.bubble")
+                                        .font(.system(size: 26))
+                                        .foregroundColor(.white.opacity(0.35))
+                                    Text("无可选字幕")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.55))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 26)
                             }
                             ForEach(subtitleInfos, id: \.subtitleID) { info in
-                                subtitleRow(title: info.name, selected: selectedSubID == info.subtitleID) {
+                                subtitleRow(title: info.name, icon: nil, selected: selectedSubID == info.subtitleID) {
                                     selectSubtitle(info)
                                     closeSubtitles()
                                 }
                             }
                         }
-                        .padding(.bottom, 18)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 14)
                     }
-                    Divider().overlay(Color.white.opacity(0.12))
-                    VStack(alignment: .leading, spacing: 13) {
-                        Text("字幕设置")
-                            .font(.subheadline).bold()
-                            .foregroundColor(.white.opacity(0.85))
-                        HStack(spacing: 8) {
-                            Text("字号")
-                                .font(.subheadline)
-                                .foregroundColor(.white.opacity(0.7))
-                            Spacer()
-                            subSizeChip(13, "小")
-                            subSizeChip(16, "标准")
-                            subSizeChip(20, "大")
-                            subSizeChip(24, "特大")
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption).bold()
+                                .foregroundColor(.white.opacity(0.6))
+                            Text("字幕设置")
+                                .font(.subheadline).bold()
+                                .foregroundColor(.white.opacity(0.85))
                         }
-                        HStack(spacing: 8) {
-                            Text("加粗")
-                                .font(.subheadline)
-                                .foregroundColor(.white.opacity(0.7))
-                            Spacer()
-                            Button {
-                                subBold.toggle()
-                            } label: {
-                                Text(subBold ? "开" : "关")
-                                    .font(.caption).bold()
-                                    .foregroundColor(subBold ? .black : .white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(subBold ? Color.white : Color.white.opacity(0.14))
-                                    .clipShape(Capsule())
+                        .padding(.bottom, 10)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.black.opacity(0.4)], startPoint: .top, endPoint: .bottom))
+                            Text("字幕预览效果")
+                                .font(.system(size: CGFloat(subFontSize), weight: subBold ? .bold : .regular))
+                                .foregroundColor(Color(hexString: subColor))
+                                .modifier(SubtitleTextStyle(
+                                    outlineOn: subOutline,
+                                    outlineColor: Color(hexString: subOutlineColor),
+                                    shadowOn: subShadow,
+                                    shadowColor: Color(hexString: subShadowColor)))
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                        }
+                        .frame(height: 46)
+                        .padding(.bottom, 4)
+                        settingsRow("字号") {
+                            HStack(spacing: 3) {
+                                subSizeChip(13, "小")
+                                subSizeChip(16, "标准")
+                                subSizeChip(20, "大")
+                                subSizeChip(24, "特大")
                             }
-                            .buttonStyle(.plain)
+                            .padding(3)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(Capsule())
                         }
-                        HStack(spacing: 8) {
-                            Text("颜色")
-                                .font(.subheadline)
-                                .foregroundColor(.white.opacity(0.7))
-                            Spacer()
+                        settingsDivider
+                        settingsRow("加粗") {
+                            Toggle("", isOn: $subBold)
+                                .labelsHidden()
+                        }
+                        settingsDivider
+                        settingsRow("颜色") {
                             ColorPicker("", selection: colorBinding($subColor), supportsOpacity: false)
                                 .labelsHidden()
                         }
-                        HStack(spacing: 8) {
-                            Text("描边")
-                                .font(.subheadline)
-                                .foregroundColor(.white.opacity(0.7))
-                            Spacer()
-                            if subOutline {
-                                ColorPicker("", selection: colorBinding($subOutlineColor), supportsOpacity: false)
+                        settingsDivider
+                        settingsRow("描边") {
+                            HStack(spacing: 10) {
+                                if subOutline {
+                                    ColorPicker("", selection: colorBinding($subOutlineColor), supportsOpacity: false)
+                                        .labelsHidden()
+                                }
+                                Toggle("", isOn: $subOutline)
                                     .labelsHidden()
                             }
-                            subToggleChip(isOn: subOutline) { subOutline.toggle() }
                         }
-                        HStack(spacing: 8) {
-                            Text("阴影")
-                                .font(.subheadline)
-                                .foregroundColor(.white.opacity(0.7))
-                            Spacer()
-                            if subShadow {
-                                ColorPicker("", selection: colorBinding($subShadowColor), supportsOpacity: false)
+                        settingsDivider
+                        settingsRow("阴影") {
+                            HStack(spacing: 10) {
+                                if subShadow {
+                                    ColorPicker("", selection: colorBinding($subShadowColor), supportsOpacity: false)
+                                        .labelsHidden()
+                                }
+                                Toggle("", isOn: $subShadow)
                                     .labelsHidden()
                             }
-                            subToggleChip(isOn: subShadow) { subShadow.toggle() }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.06)))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 12)
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.10, green: 0.10, blue: 0.12), Color(red: 0.05, green: 0.05, blue: 0.07)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                )
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
             }
         }
+    }
+
+    private var settingsDivider: some View {
+        Divider()
+            .overlay(Color.white.opacity(0.07))
+            .padding(.vertical, 2)
+    }
+
+    private func settingsRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.75))
+            Spacer()
+            control()
+        }
+        .padding(.vertical, 7)
     }
 
     private func subSizeChip(_ size: Double, _ label: String) -> some View {
@@ -703,36 +750,36 @@ struct PlayerScreen: View {
         )
     }
 
-    private func subToggleChip(isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(isOn ? "开" : "关")
-                .font(.caption).bold()
-                .foregroundColor(isOn ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(isOn ? Color.white : Color.white.opacity(0.14))
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func subtitleRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func subtitleRow(title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.75))
+                        .frame(width: 20)
+                }
                 Text(title)
                     .font(.subheadline)
                     .foregroundColor(.white)
                     .lineLimit(1)
                 Spacer()
                 if selected {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline).bold()
-                        .foregroundColor(.white)
+                    ZStack {
+                        Circle().fill(Color.white)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .black))
+                            .foregroundColor(.black)
+                    }
+                    .frame(width: 20, height: 20)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(selected ? Color.white.opacity(0.12) : Color.clear)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(selected ? Color.white.opacity(0.13) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

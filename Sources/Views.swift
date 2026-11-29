@@ -785,11 +785,11 @@ struct DetailView: View {
         .task { await load() }
     }
 
-    // MARK: header: backdrop banner + poster overlay
+    // MARK: header: backdrop banner + logo overlay
 
     // The header is built on a fixed-size clear base with overlays only:
     // an overlay can never change the layout, so the backdrop's intrinsic
-    // image size (1920 wide) has no way to push the poster row off-screen,
+    // image size (1920 wide) has no way to push the bottom row off-screen,
     // which is what three rounds of GeometryReader/ZStack framing failed
     // to prevent.
     private var header: some View {
@@ -807,9 +807,7 @@ struct DetailView: View {
                 ], startPoint: .top, endPoint: .bottom)
             }
             .overlay(alignment: .bottomLeading) {
-                HStack(alignment: .bottom, spacing: 12) {
-                    posterThumb
-                    VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
                     if !headerChips.isEmpty {
                         HStack(spacing: 6) {
@@ -824,52 +822,11 @@ struct DetailView: View {
                             }
                         }
                     }
-                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
             }
             .clipped()
-    }
-
-    /// The poster's Primary artwork, shown at the header's bottom-left
-    /// (his ask: the detail page had backdrop + logo but no poster).
-    /// Poster source with fallbacks: the detail payload can arrive
-    /// without image tags on some servers, so fall back to the list
-    /// item the user tapped (the grids render posters from it).
-    private var posterURL: URL? {
-        client.imageURL(current, maxHeight: 400)
-            ?? client.imageURL(item, maxHeight: 400)
-            ?? rootItem.flatMap { client.imageURL($0, maxHeight: 400) }
-    }
-
-    private var posterThumb: some View {
-        Group {
-            if let url = posterURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().scaledToFill()
-                    default:
-                        posterPlaceholder
-                    }
-                }
-            } else {
-                posterPlaceholder
-            }
-        }
-        .frame(width: 84, height: 126)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.25), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
-    }
-
-    private var posterPlaceholder: some View {
-        ZStack {
-            Color.white.opacity(0.12)
-            Image(systemName: "film")
-                .foregroundColor(.white.opacity(0.6))
-        }
     }
 
     private var backdropImage: some View {
@@ -2273,7 +2230,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.25")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.26")
                     }
                     .glassCard(cornerRadius: 14)
 
