@@ -1,7 +1,6 @@
 import SwiftUI
 import WebKit
 import AVKit
-import CoreImage
 
 /// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
 func formatDuration(_ ticks: Int64) -> String {
@@ -272,9 +271,10 @@ struct TitleLogoView: View {
     }
 }
 
-/// Backdrop artwork: the server's own image first, with TMDB's high-res
-/// textless backdrop laid over it once it arrives (needs the TMDB key
-/// from Settings; without a key or a match the server art stays).
+/// Backdrop artwork from TMDB only (his rule: never the server's own
+/// art): the widest textless backdrop, a texted one when no textless
+/// exists. Until it arrives - or if TMDB has nothing - the plain
+/// placeholder shows.
 struct BackdropImageView: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
@@ -285,17 +285,7 @@ struct BackdropImageView: View {
 
     var body: some View {
         ZStack {
-            if let url = client.backdropURL(item, maxWidth: maxWidth) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        placeholder
-                    }
-                }
-            } else {
-                placeholder
-            }
+            placeholder
             if let tmdbURL {
                 AsyncImage(url: tmdbURL) { phase in
                     if let img = phase.image {
@@ -705,50 +695,11 @@ struct SeriesView: View {
     }
 }
 
-/// RGB triple used as the detail page's ambient colour state
-/// (Equatable so the background can animate to it).
-struct AmbientRGB: Equatable {
-    var r: Double
-    var g: Double
-    var b: Double
-
-    /// Average colour of image data via CIAreaAverage, with a
-    /// saturation lift so muddy posters still give a lively tint.
-    static func average(of data: Data) -> AmbientRGB? {
-        guard let ci = CIImage(data: data) else { return nil }
-        let filter = CIFilter(name: "CIAreaAverage", parameters: [
-            kCIInputImageKey: ci,
-            kCIInputExtentKey: CIVector(cgRect: ci.extent)
-        ])
-        guard let out = filter?.outputImage else { return nil }
-        var px = [UInt8](repeating: 0, count: 4)
-        CIContext().render(out, toBitmap: &px, rowBytes: 4,
-                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        let ui = UIColor(red: CGFloat(px[0]) / 255, green: CGFloat(px[1]) / 255,
-                         blue: CGFloat(px[2]) / 255, alpha: 1)
-        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
-        ui.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
-        let lifted = UIColor(hue: h, saturation: min(s * 1.35, 1), brightness: v, alpha: 1)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-        lifted.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return AmbientRGB(r: Double(r), g: Double(g), b: Double(b))
-    }
-
-    func blended(towardWhite: Bool, ratio: Double) -> Color {
-        let t = towardWhite ? 1.0 : 0.0
-        return Color(red: t + (r - t) * ratio,
-                     green: t + (g - t) * ratio,
-                     blue: t + (b - t) * ratio)
-    }
-}
-
 // MARK: - Detail (movie / series / episode, redesigned)
 
 struct DetailView: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     let item: EmbyItem
     @State private var detail: EmbyItem?
     @State private var rootItem: EmbyItem?
@@ -764,7 +715,6 @@ struct DetailView: View {
     @State private var tmdbTrailers: [(name: String, url: String)] = []
     @State private var stills: [URL] = []
     @State private var isPlayed = false
-    @State private var ambient: AmbientRGB?
     @State private var stillViewer: StillViewerTarget?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
@@ -772,7 +722,7 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
-            detailBackground
+            AppBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     posterHeader
@@ -827,56 +777,36 @@ struct DetailView: View {
     // image size (1920 wide) has no way to push the bottom row off-screen,
     // which is what three rounds of GeometryReader/ZStack framing failed
     // to prevent.
-    // MARK: ambient background (poster colour, not plain white/black)
-
-    private var detailBackground: some View {
-        ZStack {
-            Color(UIColor.systemBackground)
-            if let ambient {
-                let light = colorScheme == .light
-                LinearGradient(
-                    colors: [
-                        ambient.blended(towardWhite: light, ratio: light ? 0.34 : 0.46),
-                        ambient.blended(towardWhite: light, ratio: light ? 0.16 : 0.22)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-            }
-        }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: ambient)
-    }
-
-    private func loadAmbient(for item: EmbyItem) async {
-        guard let url = client.imageURL(item, maxHeight: 200),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let avg = AmbientRGB.average(of: data) else { return }
-        ambient = avg
-    }
-
     // MARK: poster header (reference layout: poster card, centred
     // logo + meta line, action row below in playBlock)
 
     private var posterHeader: some View {
         VStack(spacing: 14) {
-            GeometryReader { geo in
-                if let url = client.imageURL(current, maxHeight: 1200) {
-                    AsyncImage(url: url) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                        } else {
-                            Color(UIColor.label).opacity(0.08)
+            ZStack(alignment: .bottom) {
+                GeometryReader { geo in
+                    if let url = client.imageURL(current, maxHeight: 1200) {
+                        AsyncImage(url: url) { phase in
+                            if let img = phase.image {
+                                img.resizable().scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .clipped()
+                            } else {
+                                Color(UIColor.label).opacity(0.08)
+                            }
                         }
+                    } else {
+                        BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+                            .frame(width: geo.size.width, height: geo.size.height)
                     }
-                } else {
-                    BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
-                        .frame(width: geo.size.width, height: geo.size.height)
                 }
+                LinearGradient(colors: [.clear, .black.opacity(0.45)],
+                               startPoint: .center, endPoint: .bottom)
+                TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
+                    .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
             }
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true, onPageBackground: true)
             if !metaLine.isEmpty {
                 Text(metaLine)
                     .font(.subheadline)
@@ -1573,7 +1503,6 @@ struct DetailView: View {
         // at all); the app looks the credits up on TMDB itself.
         people = await TMDBClient.shared.fetchPeople(for: base)
         logoURL = client.logoURL(base)
-        Task { await loadAmbient(for: base) }
         if logoURL == nil {
             logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
         }
@@ -1976,10 +1905,8 @@ struct AccountView: View {
     @State private var counts: EmbyClient.ItemCounts?
     @State private var countsError: String?
     @State private var savedTip = false
-    @State private var showEdit = false
     @State private var showAdd = false
     @State private var pendingDelete: SavedServer?
-    @AppStorage("emby_note") private var note = ""
 
     var body: some View {
         ZStack {
@@ -1987,7 +1914,6 @@ struct AccountView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     statsCard
-                    accountCard
                     serversCard
                     if savedTip {
                         Text("已保存，登录信息已更新")
@@ -2000,12 +1926,6 @@ struct AccountView: View {
         }
         .navigationTitle("资源库")
         .task { await loadCounts() }
-        .sheet(isPresented: $showEdit) {
-            AccountEditView {
-                savedTip = true
-                Task { await loadCounts() }
-            }
-        }
         .sheet(isPresented: $showAdd) {
             AccountEditView(adding: true) {
                 savedTip = true
@@ -2147,48 +2067,6 @@ struct AccountView: View {
                 .foregroundColor(Color(UIColor.label).opacity(0.55))
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var accountCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.title3)
-                Text("Emby 登录信息")
-                    .font(.headline)
-                Spacer()
-                Button("编辑账号") { showEdit = true }
-                    .font(.subheadline).bold()
-            }
-            VStack(spacing: 0) {
-                acctRow(icon: "server.rack", value: client.server.isEmpty ? "—" : client.server)
-                Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctRow(icon: "person.fill", value: client.username.isEmpty ? "—" : client.username)
-                Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctRow(icon: "lock.fill", value: "••••••••")
-                Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctRow(icon: "note.text", value: note.isEmpty ? "无备注" : note, dim: note.isEmpty)
-            }
-            Text("登录信息只读展示；要改服务器、账号、密码或备注，点右上角「编辑账号」在单独页面里改。")
-                .font(.caption)
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
-        }
-        .padding(16)
-        .glassCard(cornerRadius: 16)
-    }
-
-    private func acctRow(icon: String, value: String, dim: Bool = false) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .frame(width: 22)
-                .foregroundStyle(Color(UIColor.label).opacity(0.8))
-            Text(value)
-                .foregroundColor(Color(UIColor.label).opacity(dim ? 0.45 : 1))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 12)
     }
 }
 
@@ -2335,13 +2213,12 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     sectionHeader("外观")
-                    VStack(spacing: 0) {
-                        appearanceRow(icon: "circle.lefthalf.filled", color: .gray, title: "跟随系统", tag: 0)
-                        Divider().padding(.leading, 58)
-                        appearanceRow(icon: "sun.max.fill", color: .orange, title: "浅色", tag: 1)
-                        Divider().padding(.leading, 58)
-                        appearanceRow(icon: "moon.fill", color: .indigo, title: "暗色", tag: 2)
+                    HStack(spacing: 12) {
+                        appearanceTile(title: "跟随系统", tag: 0)
+                        appearanceTile(title: "浅色模式", tag: 1)
+                        appearanceTile(title: "深色模式", tag: 2)
                     }
+                    .padding(14)
                     .glassCard(cornerRadius: 14)
 
                     sectionHeader("播放")
@@ -2413,7 +2290,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.35")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.36")
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2453,25 +2330,55 @@ struct SettingsView: View {
             .padding(.leading, 4)
     }
 
-    private func appearanceRow(icon: String, color: Color, title: String, tag: Int) -> some View {
+    private func appearanceTile(title: String, tag: Int) -> some View {
         Button {
             appearanceMode = tag
         } label: {
-            HStack(spacing: 12) {
-                settingsIcon(icon, color)
+            VStack(spacing: 8) {
+                appearancePreview(tag)
                 Text(title)
+                    .font(.caption)
                     .foregroundStyle(Color(UIColor.label))
-                Spacer()
-                if appearanceMode == tag {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline).bold()
-                        .foregroundColor(.blue)
-                }
+                Image(systemName: appearanceMode == tag ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundColor(appearanceMode == tag ? .blue : Color(UIColor.label).opacity(0.3))
             }
-            .padding(14)
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func appearancePreview(_ tag: Int) -> some View {
+        ZStack {
+            if tag == 0 {
+                HStack(spacing: 0) {
+                    Color.white
+                    Color(white: 0.12)
+                }
+            } else if tag == 1 {
+                Color.white
+            } else {
+                Color(white: 0.12)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: 2)
+                    .frame(width: 20, height: 5)
+                RoundedRectangle(cornerRadius: 2)
+                    .frame(width: 30, height: 4)
+                RoundedRectangle(cornerRadius: 2)
+                    .frame(width: 25, height: 4)
+            }
+            .foregroundColor(tag == 1 ? Color.black.opacity(0.7) : (tag == 2 ? Color.white.opacity(0.85) : Color.gray))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 9)
+        }
+        .frame(width: 54, height: 72)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(UIColor.label).opacity(0.18), lineWidth: 1)
+        )
     }
 
     private func settingsIcon(_ name: String, _ color: Color) -> some View {

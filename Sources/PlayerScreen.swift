@@ -391,8 +391,7 @@ struct PlayerScreen: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2.5)
-                                    .background(.white.opacity(0.16))
-                                    .clipShape(Capsule())
+                                    .glassEffect(.clear, in: Capsule())
                             }
                         }
                         .padding(.top, 3)
@@ -467,6 +466,8 @@ struct PlayerScreen: View {
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
+        .padding(14)
+        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 26))
     }
 
     private var moreMenu: some View {
@@ -656,7 +657,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -762,7 +763,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
                 .frame(maxHeight: .infinity)
-                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
@@ -1030,7 +1031,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: geo.size.width < 600 ? geo.size.width * 0.94 : min(max(geo.size.width * 0.56, 420), 620))
                 .frame(maxHeight: .infinity)
-                .background(Color.black.opacity(0.88), in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }
         }
