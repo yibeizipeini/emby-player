@@ -196,14 +196,20 @@ struct PlayerScreen: View {
                 ZStack {
                     HStack(alignment: .top, spacing: 10) {
                         Button {
-                            reportStopped()
+                            PLog.add("按关闭按钮，退出播放")
                             dismiss()
+                            reportStopped()
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
                                 .frame(width: 34, height: 34)
                                 .glassEffect(.regular, in: Circle())
+                                // The one chrome button that had no explicit
+                                // hit shape: with glassEffect the tap could
+                                // miss it entirely (his 2026-11-29 report:
+                                // top-left X dead while play/menu worked).
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         HStack {

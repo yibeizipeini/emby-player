@@ -810,16 +810,10 @@ struct DetailView: View {
             }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let genres = current.Genres, !genres.isEmpty {
-                        Text(genres.prefix(3).map(genreZH).joined(separator: " · "))
-                            .font(.caption).bold()
-                            .foregroundColor(.white)
-                            .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
-                    }
                     TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
-                    if !metaParts.isEmpty {
+                    if !headerChips.isEmpty {
                         HStack(spacing: 6) {
-                            ForEach(metaParts, id: \.self) { part in
+                            ForEach(headerChips, id: \.self) { part in
                                 Text(part)
                                     .font(.caption).bold()
                                     .foregroundColor(.white)
@@ -841,7 +835,29 @@ struct DetailView: View {
         BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
     }
 
-    // MARK: meta line (year / duration / rating / quality)
+    // MARK: meta line (year / genres / duration / rating / quality)
+
+    /// Chips under the title logo: year first, genres right beside it,
+    /// then duration / rating / quality.
+    private var headerChips: [String] {
+        var chips: [String] = []
+        if let y = current.ProductionYear {
+            chips.append(String(y))
+        }
+        if let genres = current.Genres, !genres.isEmpty {
+            chips.append(contentsOf: genres.prefix(3).map(genreZH))
+        }
+        if let t = current.RunTimeTicks, t > 0 {
+            chips.append(formatDuration(t))
+        }
+        if let r = current.CommunityRating {
+            chips.append("★ \(String(format: "%.1f", r))")
+        }
+        if let q = qualityText {
+            chips.append(q)
+        }
+        return chips
+    }
 
     private var metaParts: [String] {
         var parts: [String] = []
@@ -919,44 +935,36 @@ struct DetailView: View {
     @ViewBuilder
     private var playBlock: some View {
         if let target = playTarget {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Button {
-                        playItem = target
-                    } label: {
-                        Label(playLabel(target), systemImage: "play.fill")
-                            .font(.headline)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .foregroundColor(Color(UIColor.systemBackground))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(Color(UIColor.label))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    .buttonStyle(.plain)
-                    favoriteButton
-                }
-                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
-                    let frac = min(1, Double(target.resumeTicks) / Double(total))
-                    VStack(alignment: .leading, spacing: 5) {
-                        GeometryReader { geo in
+            HStack(spacing: 12) {
+                Button {
+                    playItem = target
+                } label: {
+                    Label(playLabel(target), systemImage: "play.fill")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundColor(Color(UIColor.systemBackground))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background {
+                            // Watch progress lives inside the button: the
+                            // watched fraction of the button face is filled
+                            // red, the rest stays solid.
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color(UIColor.label).opacity(0.18))
-                                Capsule().fill(Color.red)
-                                    .frame(width: geo.size.width * CGFloat(frac))
+                                Color(UIColor.label)
+                                if target.resumeTicks > 0, let total = target.RunTimeTicks, total > 0 {
+                                    GeometryReader { geo in
+                                        Rectangle()
+                                            .fill(Color.red.opacity(0.55))
+                                            .frame(width: geo.size.width * CGFloat(min(1, Double(target.resumeTicks) / Double(total))))
+                                    }
+                                }
                             }
                         }
-                        .frame(height: 6)
-                        HStack {
-                            Text("已观看 \(Int(frac * 100))%")
-                            Spacer()
-                            Text("还剩 \(formatDuration(total - target.resumeTicks))")
-                        }
-                        .font(.caption)
-                        .foregroundColor(Color(UIColor.label).opacity(0.6))
-                    }
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
+                .buttonStyle(.plain)
+                favoriteButton
             }
         }
     }
@@ -1637,12 +1645,15 @@ struct AccountView: View {
     @State private var busy = false
     @State private var errorText = ""
     @State private var savedTip = false
+    @State private var editing = false
+    @State private var counts: EmbyClient.ItemCounts?
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    statsCard
                     accountCard
                     if savedTip {
                         Text("已保存，登录信息已更新")
@@ -1663,6 +1674,47 @@ struct AccountView: View {
             if server.isEmpty { server = client.server }
             if user.isEmpty { user = client.username }
         }
+        .task { await loadCounts() }
+    }
+
+    private func loadCounts() async {
+        counts = try? await client.fetchItemCounts()
+    }
+
+    private var statsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "chart.bar.fill")
+                    .font(.title3)
+                Text("资源统计")
+                    .font(.headline)
+            }
+            HStack(spacing: 0) {
+                statItem(value: counts?.MovieCount, label: "电影")
+                Rectangle()
+                    .fill(Color(UIColor.label).opacity(0.15))
+                    .frame(width: 1, height: 34)
+                statItem(value: counts?.SeriesCount, label: "剧集")
+                Rectangle()
+                    .fill(Color(UIColor.label).opacity(0.15))
+                    .frame(width: 1, height: 34)
+                statItem(value: counts?.EpisodeCount, label: "总集数")
+            }
+        }
+        .padding(16)
+        .glassCard(cornerRadius: 16)
+    }
+
+    private func statItem(value: Int?, label: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value.map(String.init) ?? "–")
+                .font(.title3).bold()
+                .foregroundStyle(Color(UIColor.label))
+            Text(label)
+                .font(.caption)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var accountCard: some View {
@@ -1676,43 +1728,69 @@ struct AccountView: View {
                 Text(client.username)
                     .font(.subheadline)
                     .foregroundColor(Color(UIColor.label).opacity(0.6))
+                if !editing {
+                    Button("编辑") { startEdit() }
+                        .font(.subheadline).bold()
+                }
             }
             VStack(spacing: 0) {
                 acctField(icon: "server.rack") {
                     TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .disabled(!editing)
                 }
                 Divider().overlay(Color(UIColor.label).opacity(0.25))
                 acctField(icon: "person.fill") {
                     TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .disabled(!editing)
                 }
                 Divider().overlay(Color(UIColor.label).opacity(0.25))
                 acctField(icon: "lock.fill") {
-                    SecureField("", text: $pass, prompt: Text("密码（修改时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                    if editing {
+                        SecureField("", text: $pass, prompt: Text("密码（修改时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                    } else {
+                        Text("••••••••")
+                            .foregroundColor(Color(UIColor.label).opacity(0.6))
+                    }
                 }
             }
-            Button {
-                Task { await saveLogin() }
-            } label: {
-                if busy {
-                    ProgressView().tint(Color(UIColor.label))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                } else {
-                    Text("保存并重新登录")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+            if editing {
+                HStack(spacing: 12) {
+                    Button("取消") {
+                        editing = false
+                        pass = ""
+                        errorText = ""
+                        server = client.server
+                        user = client.username
+                    }
+                    .font(.headline)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                    Button {
+                        Task { await saveLogin() }
+                    } label: {
+                        if busy {
+                            ProgressView().tint(Color(UIColor.label))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        } else {
+                            Text("保存并重新登录")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
                 }
+            } else {
+                Text("点右上角「编辑」后才能修改服务器、账号和密码。")
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.55))
             }
-            .buttonStyle(.glassProminent)
-            .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
-            Text("换服务器或账号时，在这里改完直接保存即可，不用退出登录。")
-                .font(.caption)
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
         }
         .padding(16)
         .glassCard(cornerRadius: 16)
@@ -1729,6 +1807,15 @@ struct AccountView: View {
         .padding(.vertical, 12)
     }
 
+    private func startEdit() {
+        server = client.server
+        user = client.username
+        pass = ""
+        errorText = ""
+        savedTip = false
+        editing = true
+    }
+
     private func saveLogin() async {
         busy = true
         errorText = ""
@@ -1737,6 +1824,8 @@ struct AccountView: View {
             try await client.login(server: server, username: user, password: pass)
             pass = ""
             savedTip = true
+            editing = false
+            await loadCounts()
         } catch {
             errorText = error.localizedDescription
         }
@@ -1770,7 +1859,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.16")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.17")
                     }
                     .glassCard(cornerRadius: 14)
 

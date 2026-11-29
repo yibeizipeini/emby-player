@@ -220,6 +220,20 @@ final class EmbyClient: ObservableObject {
         d.removeObject(forKey: "emby_base")
     }
 
+    // MARK: - Library counts
+
+    struct ItemCounts: Decodable {
+        let MovieCount: Int?
+        let SeriesCount: Int?
+        let EpisodeCount: Int?
+    }
+
+    func fetchItemCounts() async throws -> ItemCounts {
+        let req = makeRequest(path: "/Users/\(userId)/Items/Counts")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemCounts.self, from: data)
+    }
+
     // MARK: - Favorite
 
     func setFavorite(itemId: String, favorite: Bool) async throws {
