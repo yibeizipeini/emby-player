@@ -34,3 +34,5 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: "NO"
+
+# v2.22 official build trigger
