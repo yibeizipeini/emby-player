@@ -95,6 +95,11 @@ struct PlayerScreen: View {
         let o = KSOptions()
         // Resume where the user left off; KSPlayer seeks inside the file itself.
         o.startPlayTime = Double(currentItem.resumeTicks) / 10_000_000
+        // Image-subtitle tracks only start decoding once selected; without
+        // this KSPlayer lets the reader run ahead, so a newly selected
+        // subtitle stays invisible for seconds. With it, selection re-seeks
+        // to the playhead and cues start right away (his lag report).
+        o.isSeekImageSubtitle = true
         return o
     }
 
@@ -459,7 +464,12 @@ struct PlayerScreen: View {
             ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
                 Button {
                     coordinator.playerLayer?.player.select(track: track)
-                    reloadTracksSoon()
+                    // One light refresh for the checkmark; the old double
+                    // reload (0.4s + 1.6s) re-rendered the whole player
+                    // twice after every selection and made the UI stutter.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        reloadTracks()
+                    }
                 } label: {
                     if track.isEnabled {
                         Label(track.name, systemImage: "checkmark")
@@ -503,7 +513,9 @@ struct PlayerScreen: View {
                     if let track = info as? MediaPlayerTrack {
                         coordinator.playerLayer?.player.select(track: track)
                     }
-                    reloadTracksSoon()
+                    // No track reload here: the list does not change on
+                    // selection and the checkmark mirror above is already
+                    // current — reloading only cost two full re-renders.
                     pokeControls()
                 } label: {
                     if selectedSubID == info.subtitleID {

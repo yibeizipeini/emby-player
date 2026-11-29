@@ -51,6 +51,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         case Id, Name, Overview, RunTimeTicks, SeriesName, SeasonName, SeriesId
         case IndexNumber, ParentIndexNumber, ProductionYear, ImageTags, UserData
         case People, Genres, CommunityRating, DateCreated, BackdropImageTags
+        case RemoteTrailers
         case CollectionType
         case MediaSources
         case Width, Height
@@ -75,6 +76,12 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     let Width: Int?
     let Height: Int?
     let MediaSources: [EmbyMediaSource]?
+    let RemoteTrailers: [RemoteTrailer]?
+
+    struct RemoteTrailer: Decodable, Hashable {
+        let Name: String?
+        let Url: String?
+    }
 
     struct ItemUserData: Decodable, Hashable {
         let PlaybackPositionTicks: Int64?
@@ -229,9 +236,31 @@ final class EmbyClient: ObservableObject {
     }
 
     func fetchItemCounts() async throws -> ItemCounts {
-        let req = makeRequest(path: "/Users/\(userId)/Items/Counts")
+        // /Items/Counts comes back empty/zero on some (shared) servers, so
+        // count through the same Items API the library browsing uses:
+        // Limit=0 returns just TotalRecordCount for each type.
+        async let movies = totalCount(includeItemTypes: "Movie")
+        async let series = totalCount(includeItemTypes: "Series")
+        async let episodes = totalCount(includeItemTypes: "Episode")
+        return try await ItemCounts(MovieCount: movies, SeriesCount: series, EpisodeCount: episodes)
+    }
+
+    private struct TotalCountResponse: Decodable {
+        let TotalRecordCount: Int?
+    }
+
+    private func totalCount(includeItemTypes: String) async throws -> Int? {
+        let req = makeRequest(path: "/Users/\(userId)/Items?IncludeItemTypes=\(includeItemTypes)&Recursive=true&Limit=0&Fields=BasicSyncInfo")
         let (data, _) = try await URLSession.shared.data(for: req)
-        return try JSONDecoder().decode(ItemCounts.self, from: data)
+        return try JSONDecoder().decode(TotalCountResponse.self, from: data).TotalRecordCount
+    }
+
+    /// Trailers stored on the server next to the feature; they play with
+    /// the same stream machinery as the feature itself.
+    func fetchLocalTrailers(itemId: String) async throws -> [EmbyItem] {
+        let req = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/LocalTrailers")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode([EmbyItem].self, from: data)
     }
 
     // MARK: - Favorite
@@ -276,7 +305,7 @@ final class EmbyClient: ObservableObject {
 
     /// Full single-item detail: People (cast), Genres, rating, backdrop tags.
     func fetchItemDetail(id: String) async throws -> EmbyItem {
-        let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres,MediaSources&EnableUserData=true"
+        let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres,MediaSources,RemoteTrailers&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(EmbyItem.self, from: data)

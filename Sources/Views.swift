@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 /// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
 func formatDuration(_ ticks: Int64) -> String {
@@ -738,6 +739,8 @@ struct DetailView: View {
     @State private var playItem: EmbyItem?
     @State private var logoURL: URL?
     @State private var isFavorite = false
+    @State private var localTrailers: [EmbyItem] = []
+    @State private var webTrailer: TrailerWebTarget?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
@@ -750,6 +753,7 @@ struct DetailView: View {
                     header
                     VStack(alignment: .leading, spacing: 22) {
                         playBlock
+                        trailersBlock
                         overviewBlock
                         if isSeries {
                             episodesBlock
@@ -784,6 +788,9 @@ struct DetailView: View {
         .fullScreenCover(item: $playItem) { p in
             PlayerScreen(item: p)
         }
+        .fullScreenCover(item: $webTrailer) { target in
+            TrailerWebPlayer(url: target.url)
+        }
         .task { await load() }
     }
 
@@ -809,7 +816,9 @@ struct DetailView: View {
                 ], startPoint: .top, endPoint: .bottom)
             }
             .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .bottom, spacing: 12) {
+                    posterThumb
+                    VStack(alignment: .leading, spacing: 6) {
                     TitleLogoView(logoURL: logoURL, title: current.Name, height: 58, centered: false)
                     if !headerChips.isEmpty {
                         HStack(spacing: 6) {
@@ -824,6 +833,7 @@ struct DetailView: View {
                             }
                         }
                     }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
@@ -831,8 +841,106 @@ struct DetailView: View {
             .clipped()
     }
 
+    /// The poster's Primary artwork, shown at the header's bottom-left
+    /// (his ask: the detail page had backdrop + logo but no poster).
+    private var posterThumb: some View {
+        Group {
+            if let url = client.imageURL(current, maxHeight: 400) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let img):
+                        img.resizable().scaledToFill()
+                    default:
+                        posterPlaceholder
+                    }
+                }
+            } else {
+                posterPlaceholder
+            }
+        }
+        .frame(width: 84, height: 126)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.25), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
+    }
+
+    private var posterPlaceholder: some View {
+        ZStack {
+            Color.white.opacity(0.12)
+            Image(systemName: "film")
+                .foregroundColor(.white.opacity(0.6))
+        }
+    }
+
     private var backdropImage: some View {
         BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+    }
+
+    // MARK: trailers (local files play in-app; remote links open out)
+
+    private var remoteTrailers: [EmbyItem.RemoteTrailer] {
+        (current.RemoteTrailers ?? []).filter { ($0.Url ?? "").hasPrefix("http") }
+    }
+
+    @ViewBuilder
+    private var trailersBlock: some View {
+        if !localTrailers.isEmpty || !remoteTrailers.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("预告片")
+                    .font(.headline)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(localTrailers) { t in
+                            trailerCard(title: t.Name, imageURL: client.backdropURL(t)) {
+                                playItem = t
+                            }
+                        }
+                        ForEach(Array(remoteTrailers.enumerated()), id: \.offset) { _, t in
+                            trailerCard(title: t.Name ?? "预告片", imageURL: nil) {
+                                // Online trailers play in-app (his rule: no
+                                // jumping out to another app/browser).
+                                if let u = t.Url, let url = trailerPlayURL(u) {
+                                    webTrailer = TrailerWebTarget(url: url)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func trailerCard(title: String, imageURL: URL?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    if let imageURL {
+                        AsyncImage(url: imageURL) { phase in
+                            switch phase {
+                            case .success(let img):
+                                img.resizable().scaledToFill()
+                            default:
+                                Color(UIColor.label).opacity(0.10)
+                            }
+                        }
+                    } else {
+                        Color(UIColor.label).opacity(0.10)
+                    }
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 6)
+                }
+                .frame(width: 200, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                Text(title)
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.75))
+                    .lineLimit(1)
+                    .frame(width: 200, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: meta line (year / genres / duration / rating / quality)
@@ -1417,6 +1525,7 @@ struct DetailView: View {
         selectedSeason = nil
         overviewExpanded = false
         logoURL = nil
+        localTrailers = []
         // Continue Watching hands us an EPISODE, not the series: resolve to
         // the series so the tap opens the series page (with its episode
         // list and resume target), not a bare episode page.
@@ -1438,6 +1547,7 @@ struct DetailView: View {
             logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
         }
         isFavorite = current.UserData?.IsFavorite ?? false
+        localTrailers = (try? await client.fetchLocalTrailers(itemId: base.Id)) ?? []
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
@@ -1449,6 +1559,81 @@ struct DetailView: View {
             }
         }
     }
+}
+
+
+/// Maps a remote-trailer link to something playable inside a web view:
+/// YouTube links become embed-player URLs, everything else loads as-is.
+private func trailerPlayURL(_ raw: String) -> URL? {
+    guard let url = URL(string: raw) else { return nil }
+    let host = (url.host ?? "").lowercased()
+    var vid: String?
+    if host.contains("youtu.be") {
+        vid = url.pathComponents.dropFirst().first
+    } else if host.contains("youtube.com") {
+        if url.path.hasPrefix("/embed/") || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/") {
+            vid = url.pathComponents.dropFirst(2).first
+        } else if let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "v" })?.value {
+            vid = q
+        }
+    }
+    if let vid, !vid.isEmpty {
+        return URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1&rel=0&autoplay=1")
+    }
+    return url
+}
+
+struct TrailerWebTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// In-app player for online trailers: a web view with the embed player,
+/// so tapping a trailer never leaves the app.
+struct TrailerWebPlayer: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            WebViewBox(url: url)
+                .ignoresSafeArea()
+        }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
+                    .glassEffect(.regular, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 16)
+            .padding(.top, 8)
+        }
+    }
+}
+
+struct WebViewBox: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.scrollView.isScrollEnabled = false
+        web.backgroundColor = .black
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 struct PersonCell: View {
@@ -1934,7 +2119,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.21")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.22")
                     }
                     .glassCard(cornerRadius: 14)
 
