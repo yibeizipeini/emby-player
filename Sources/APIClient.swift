@@ -238,11 +238,21 @@ final class EmbyClient: ObservableObject {
     func fetchItemCounts() async throws -> ItemCounts {
         // /Items/Counts comes back empty/zero on some (shared) servers, so
         // count through the same Items API the library browsing uses:
-        // Limit=0 returns just TotalRecordCount for each type.
-        async let movies = totalCount(includeItemTypes: "Movie")
-        async let series = totalCount(includeItemTypes: "Series")
-        async let episodes = totalCount(includeItemTypes: "Episode")
-        return try await ItemCounts(MovieCount: movies, SeriesCount: series, EpisodeCount: episodes)
+        // Limit=0 returns just TotalRecordCount for each type. Each type
+        // is counted independently - one failing type must not blank the
+        // whole card (v2.22 did exactly that and showed only "-"). When
+        // all three fail, the first error propagates so the card can
+        // show the reason instead of a bare "-".
+        var firstError: Error?
+        func attempt(_ type: String) async -> Int? {
+            do { return try await totalCount(includeItemTypes: type) }
+            catch { if firstError == nil { firstError = error }; return nil }
+        }
+        let m = await attempt("Movie")
+        let s = await attempt("Series")
+        let e = await attempt("Episode")
+        if m == nil && s == nil && e == nil, let firstError { throw firstError }
+        return ItemCounts(MovieCount: m, SeriesCount: s, EpisodeCount: e)
     }
 
     private struct TotalCountResponse: Decodable {
@@ -250,8 +260,13 @@ final class EmbyClient: ObservableObject {
     }
 
     private func totalCount(includeItemTypes: String) async throws -> Int? {
-        let req = makeRequest(path: "/Users/\(userId)/Items?IncludeItemTypes=\(includeItemTypes)&Recursive=true&Limit=0&Fields=BasicSyncInfo")
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let req = makeRequest(path: "/Users/\(userId)/Items?IncludeItemTypes=\(includeItemTypes)&Recursive=true&Limit=0")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+            let body = String(data: data.prefix(160), encoding: .utf8) ?? ""
+            throw NSError(domain: "EmbyPlayer", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "统计接口 HTTP \(http.statusCode) \(body)"])
+        }
         return try JSONDecoder().decode(TotalCountResponse.self, from: data).TotalRecordCount
     }
 
@@ -558,5 +573,84 @@ actor TMDBClient {
             }
         }
         return out
+    }
+
+    private var stillsCache: [String: [URL]] = [:]
+
+    /// Stills for the detail page's stills strip: TMDB backdrops,
+    /// best-voted first, capped at 20, w780 renditions.
+    func fetchStills(for item: EmbyItem) async -> [URL] {
+        if let hit = stillsCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return [] }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let backs = obj["backdrops"] as? [[String: Any]] else { return [] }
+        let sorted = backs.sorted { a, b in
+            let av = (a["vote_average"] as? NSNumber)?.doubleValue ?? 0
+            let bv = (b["vote_average"] as? NSNumber)?.doubleValue ?? 0
+            if av != bv { return av > bv }
+            return ((a["width"] as? NSNumber)?.intValue ?? 0) > ((b["width"] as? NSNumber)?.intValue ?? 0)
+        }
+        let urls = sorted.prefix(20).compactMap { d -> URL? in
+            guard let p = d["file_path"] as? String else { return nil }
+            return URL(string: "https://image.tmdb.org/t/p/w780" + p)
+        }
+        stillsCache[item.Id] = urls
+        return urls
+    }
+
+    private var trailerCache: [String: [(name: String, url: String)]] = [:]
+
+    /// Online trailers from TMDB (YouTube): the user's server stores no
+    /// trailer files and often no remote-trailer links either, so the
+    /// detail page's trailer section is fed from here.
+    func fetchTrailers(for item: EmbyItem) async -> [(name: String, url: String)] {
+        if let hit = trailerCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return [] }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return [] }
+        var found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: "zh-CN")
+        if found.isEmpty {
+            found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: "en-US")
+        }
+        if found.isEmpty {
+            found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: nil)
+        }
+        trailerCache[item.Id] = found
+        return found
+    }
+
+    private func videos(mediaType: String, tmdbId: Int, language: String?) async -> [(name: String, url: String)] {
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/videos")
+        var q = [URLQueryItem(name: "api_key", value: apiKey)]
+        if let language { q.append(URLQueryItem(name: "language", value: language)) }
+        comps?.queryItems = q
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = obj["results"] as? [[String: Any]] else { return [] }
+        let usable = results.filter { d in
+            (d["site"] as? String) == "YouTube" &&
+            ["Trailer", "Teaser"].contains((d["type"] as? String) ?? "") &&
+            (d["key"] as? String) != nil
+        }
+        let sorted = usable.sorted { a, b in
+            let at = (a["type"] as? String) == "Trailer" ? 0 : 1
+            let bt = (b["type"] as? String) == "Trailer" ? 0 : 1
+            if at != bt { return at < bt }
+            let ao = (a["official"] as? Bool) == true ? 0 : 1
+            let bo = (b["official"] as? Bool) == true ? 0 : 1
+            if ao != bo { return ao < bo }
+            return ((a["published_at"] as? String) ?? "") > ((b["published_at"] as? String) ?? "")
+        }
+        return sorted.prefix(6).map { d in
+            (name: (d["name"] as? String) ?? "预告片",
+             url: "https://www.youtube.com/watch?v=\(d["key"] as? String ?? "")")
+        }
     }
 }

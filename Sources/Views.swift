@@ -725,6 +725,9 @@ struct DetailView: View {
     @State private var isFavorite = false
     @State private var localTrailers: [EmbyItem] = []
     @State private var webTrailer: TrailerWebTarget?
+    @State private var tmdbTrailers: [(name: String, url: String)] = []
+    @State private var stills: [URL] = []
+    @State private var stillViewer: StillViewerTarget?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
@@ -738,6 +741,7 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         playBlock
                         trailersBlock
+                        stillsBlock
                         overviewBlock
                         if isSeries {
                             episodesBlock
@@ -774,6 +778,9 @@ struct DetailView: View {
         }
         .fullScreenCover(item: $webTrailer) { target in
             TrailerWebPlayer(url: target.url)
+        }
+        .fullScreenCover(item: $stillViewer) { target in
+            StillViewer(url: target.url)
         }
         .task { await load() }
     }
@@ -827,9 +834,18 @@ struct DetailView: View {
 
     /// The poster's Primary artwork, shown at the header's bottom-left
     /// (his ask: the detail page had backdrop + logo but no poster).
+    /// Poster source with fallbacks: the detail payload can arrive
+    /// without image tags on some servers, so fall back to the list
+    /// item the user tapped (the grids render posters from it).
+    private var posterURL: URL? {
+        client.imageURL(current, maxHeight: 400)
+            ?? client.imageURL(item, maxHeight: 400)
+            ?? rootItem.flatMap { client.imageURL($0, maxHeight: 400) }
+    }
+
     private var posterThumb: some View {
         Group {
-            if let url = client.imageURL(current, maxHeight: 400) {
+            if let url = posterURL {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let img):
@@ -866,9 +882,19 @@ struct DetailView: View {
         (current.RemoteTrailers ?? []).filter { ($0.Url ?? "").hasPrefix("http") }
     }
 
+    /// TMDB-sourced online trailers, minus any the server already
+    /// listed (same YouTube video id).
+    private var tmdbTrailerList: [(name: String, url: String)] {
+        let existing = Set(remoteTrailers.compactMap { t in t.Url.flatMap { youtubeVideoID($0) } })
+        return tmdbTrailers.filter { t in
+            guard let vid = youtubeVideoID(t.url) else { return true }
+            return !existing.contains(vid)
+        }
+    }
+
     @ViewBuilder
     private var trailersBlock: some View {
-        if !localTrailers.isEmpty || !remoteTrailers.isEmpty {
+        if !localTrailers.isEmpty || !remoteTrailers.isEmpty || !tmdbTrailerList.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("预告片")
                     .font(.headline)
@@ -884,6 +910,13 @@ struct DetailView: View {
                                 // Online trailers play in-app (his rule: no
                                 // jumping out to another app/browser).
                                 if let u = t.Url, let url = trailerPlayURL(u) {
+                                    webTrailer = TrailerWebTarget(url: url)
+                                }
+                            }
+                        }
+                        ForEach(Array(tmdbTrailerList.enumerated()), id: \.offset) { _, t in
+                            trailerCard(title: t.name, imageURL: youtubeVideoID(t.url).flatMap { URL(string: "https://img.youtube.com/vi/\($0)/hqdefault.jpg") }) {
+                                if let url = trailerPlayURL(t.url) {
                                     webTrailer = TrailerWebTarget(url: url)
                                 }
                             }
@@ -925,6 +958,39 @@ struct DetailView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: stills (stills strip from TMDB, tap to view full-screen)
+
+    @ViewBuilder
+    private var stillsBlock: some View {
+        if !stills.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("剧照")
+                    .font(.headline)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(Array(stills.enumerated()), id: \.offset) { _, u in
+                            Button {
+                                stillViewer = StillViewerTarget(url: u)
+                            } label: {
+                                AsyncImage(url: u) { phase in
+                                    switch phase {
+                                    case .success(let img):
+                                        img.resizable().scaledToFill()
+                                    default:
+                                        Color(UIColor.label).opacity(0.10)
+                                    }
+                                }
+                                .frame(width: 240, height: 135)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: meta line (year / genres / duration / rating / quality)
@@ -1510,6 +1576,8 @@ struct DetailView: View {
         overviewExpanded = false
         logoURL = nil
         localTrailers = []
+        tmdbTrailers = []
+        stills = []
         // Continue Watching hands us an EPISODE, not the series: resolve to
         // the series so the tap opens the series page (with its episode
         // list and resume target), not a bare episode page.
@@ -1532,6 +1600,8 @@ struct DetailView: View {
         }
         isFavorite = current.UserData?.IsFavorite ?? false
         localTrailers = (try? await client.fetchLocalTrailers(itemId: base.Id)) ?? []
+        tmdbTrailers = await TMDBClient.shared.fetchTrailers(for: base)
+        stills = await TMDBClient.shared.fetchStills(for: base)
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
@@ -1548,6 +1618,24 @@ struct DetailView: View {
 
 /// Maps a remote-trailer link to something playable inside a web view:
 /// YouTube links become embed-player URLs, everything else loads as-is.
+/// Extracts the YouTube video id from watch / youtu.be / shorts /
+/// live / embed links; nil for non-YouTube links.
+private func youtubeVideoID(_ raw: String) -> String? {
+    guard let url = URL(string: raw) else { return nil }
+    let host = (url.host ?? "").lowercased()
+    if host.contains("youtu.be") {
+        return url.pathComponents.dropFirst().first
+    }
+    if host.contains("youtube.com") {
+        if url.path.hasPrefix("/embed/") || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/") {
+            return url.pathComponents.dropFirst(2).first
+        }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "v" })?.value
+    }
+    return nil
+}
+
 private func trailerPlayURL(_ raw: String) -> URL? {
     guard let url = URL(string: raw) else { return nil }
     let host = (url.host ?? "").lowercased()
@@ -1571,6 +1659,49 @@ private func trailerPlayURL(_ raw: String) -> URL? {
 struct TrailerWebTarget: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+struct StillViewerTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// Full-screen viewer for a still from the detail page's stills strip.
+struct StillViewer: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let img):
+                    img.resizable().scaledToFit()
+                default:
+                    ProgressView().tint(.white)
+                }
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .glassEffect(.regular, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(16)
+        }
+    }
 }
 
 /// In-app player for online trailers: a web view with the embed player,
@@ -1845,6 +1976,7 @@ struct SearchView: View {
 struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var counts: EmbyClient.ItemCounts?
+    @State private var countsError: String?
     @State private var savedTip = false
     @State private var showEdit = false
     @AppStorage("emby_note") private var note = ""
@@ -1876,7 +2008,12 @@ struct AccountView: View {
     }
 
     private func loadCounts() async {
-        counts = try? await client.fetchItemCounts()
+        do {
+            counts = try await client.fetchItemCounts()
+            countsError = nil
+        } catch {
+            countsError = error.localizedDescription
+        }
     }
 
     private var statsCard: some View {
@@ -1897,6 +2034,11 @@ struct AccountView: View {
                     .fill(Color(UIColor.label).opacity(0.15))
                     .frame(width: 1, height: 34)
                 statItem(value: counts?.EpisodeCount, label: "总集数")
+            }
+            if counts == nil, let countsError {
+                Text(countsError)
+                    .font(.caption2)
+                    .foregroundColor(.red.opacity(0.85))
             }
         }
         .padding(16)
@@ -2103,7 +2245,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.22")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.23")
                     }
                     .glassCard(cornerRadius: 14)
 

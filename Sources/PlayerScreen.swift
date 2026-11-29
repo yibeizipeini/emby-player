@@ -62,6 +62,7 @@ struct PlayerScreen: View {
     @State private var showOverview = false
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
+    @State private var showSubtitles = false
     @State private var episodes: [EmbyItem] = []
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
@@ -112,6 +113,13 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            // No .id() on the player view: with a shared coordinator,
+            // the old view's dismantle (resetPlayer) can land after the
+            // new view's makeView and kill the fresh player layer -
+            // episode switches died silently that way (2026-11-29 log:
+            // after the switch the player stayed nil). URL changes are
+            // handled by KSVideoPlayer.updateView -> makeView ->
+            // playerLayer.set(url:).
             KSVideoPlayer(coordinator: coordinator,
                           url: client.directStreamURL(currentItem),
                           options: options)
@@ -125,7 +133,6 @@ struct PlayerScreen: View {
                 }
                 .onTapGesture { PLog.add("点击到达播放器层"); toggleControls() }
                 .ignoresSafeArea()
-                .id(currentItem.Id)
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
@@ -133,6 +140,11 @@ struct PlayerScreen: View {
             chrome
             if showEpisodes {
                 episodePanel
+                    .transition(.move(edge: .trailing))
+                    .zIndex(10)
+            }
+            if showSubtitles {
+                subtitlePanel
                     .transition(.move(edge: .trailing))
                     .zIndex(10)
             }
@@ -488,51 +500,129 @@ struct PlayerScreen: View {
     }
 
     private var subtitleMenu: some View {
-        Menu {
-            Button {
-                coordinator.subtitleModel.selectedSubtitleInfo = nil
-                selectedSubID = nil
-                PLog.add("关闭字幕")
-                pokeControls()
-            } label: {
-                if selectedSubID == nil {
-                    Label("关闭", systemImage: "checkmark")
-                } else {
-                    Text("关闭")
-                }
-            }
-            if subtitleInfos.isEmpty {
-                Button("无可选字幕") {}
-                    .disabled(true)
-            }
-            ForEach(subtitleInfos, id: \.subtitleID) { info in
-                Button {
-                    coordinator.subtitleModel.selectedSubtitleInfo = info
-                    selectedSubID = info.subtitleID
-                    PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
-                    if let track = info as? MediaPlayerTrack {
-                        coordinator.playerLayer?.player.select(track: track)
-                    }
-                    // No track reload here: the list does not change on
-                    // selection and the checkmark mirror above is already
-                    // current — reloading only cost two full re-renders.
-                    pokeControls()
-                } label: {
-                    if selectedSubID == info.subtitleID {
-                        Label(info.name, systemImage: "checkmark")
-                    } else {
-                        Text(info.name)
-                    }
-                }
-            }
+        Button {
+            openSubtitles()
         } label: {
             Image(systemName: "captions.bubble")
                 .font(.subheadline)
                 .foregroundColor(.white)
                 .frame(width: 34, height: 34)
                 .glassEffect(.regular.tint(.black.opacity(0.25)), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Subtitle picker (custom panel, not a SwiftUI Menu)
+
+    // The system Menu's checkmark never reflected the live selection
+    // (his report across v2.19-v2.22), while the 2026-11-29 log proved
+    // the model itself switches within ~0.2s. This panel draws its own
+    // checkmark from the mirror the selection writes, re-synced from
+    // the model every time the panel opens.
+    private var subtitlePanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeSubtitles() }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("字幕")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            closeSubtitles()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            subtitleRow(title: "关闭", selected: selectedSubID == nil) {
+                                coordinator.subtitleModel.selectedSubtitleInfo = nil
+                                selectedSubID = nil
+                                PLog.add("关闭字幕")
+                                closeSubtitles()
+                                pokeControls()
+                            }
+                            if subtitleInfos.isEmpty {
+                                Text("无可选字幕")
+                                    .font(.subheadline)
+                                    .foregroundColor(.white.opacity(0.55))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                            }
+                            ForEach(subtitleInfos, id: \.subtitleID) { info in
+                                subtitleRow(title: info.name, selected: selectedSubID == info.subtitleID) {
+                                    selectSubtitle(info)
+                                    closeSubtitles()
+                                }
+                            }
+                        }
+                        .padding(.bottom, 18)
+                    }
+                }
+                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(maxHeight: .infinity)
+                .background(Color(red: 0.07, green: 0.07, blue: 0.09).opacity(0.94))
+            }
         }
     }
+
+    private func subtitleRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline).bold()
+                        .foregroundColor(.white)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(selected ? Color.white.opacity(0.12) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectSubtitle(_ info: any SubtitleInfo) {
+        coordinator.subtitleModel.selectedSubtitleInfo = info
+        selectedSubID = info.subtitleID
+        PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
+        if let track = info as? MediaPlayerTrack {
+            coordinator.playerLayer?.player.select(track: track)
+        }
+        pokeControls()
+    }
+
+    private func openSubtitles() {
+        // Re-sync the checkmark from the player model at open time so
+        // the panel always shows the track that is actually live.
+        selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
+        pokeControls()
+        withAnimation(.easeInOut(duration: 0.28)) { showSubtitles = true }
+    }
+
+    private func closeSubtitles() {
+        withAnimation(.easeInOut(duration: 0.25)) { showSubtitles = false }
+    }
+
 
     // MARK: - Episode picker
 
@@ -783,7 +873,11 @@ struct PlayerScreen: View {
 
     private func toggleControls() {
         PLog.add("toggleControls showControls=\(showControls) isPlaying=\(isPlaying)")
-        if showControls && isPlaying {
+        // Pure toggle: the old version refused to hide unless playing,
+        // so taps while paused/buffering (or after a dead episode
+        // switch) only ever showed the controls - his report of
+        // "tap the blank area and the controls won't hide".
+        if showControls {
             withAnimation { showControls = false }
             PLog.add("控件隐藏")
         } else {
