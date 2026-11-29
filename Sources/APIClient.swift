@@ -15,12 +15,14 @@ struct ItemsResult: Decodable {
     let TotalRecordCount: Int?
 }
 
-struct EmbyPerson: Decodable, Identifiable {
+struct EmbyPerson: Decodable, Identifiable, Hashable {
     let Id: String?
     let Name: String?
     let Role: String?
     let type: String?
     let PrimaryImageTag: String?
+    /// Absolute photo URL when this entry came from TMDB instead of the server.
+    var remoteImageURL: String? = nil
 
     var id: String { Id ?? Name ?? "" }
 
@@ -38,7 +40,7 @@ struct EmbyPerson: Decodable, Identifiable {
     }
 }
 
-struct EmbyItem: Decodable, Identifiable {
+struct EmbyItem: Decodable, Identifiable, Hashable {
     let Id: String
     let Name: String
     let type: String
@@ -72,7 +74,7 @@ struct EmbyItem: Decodable, Identifiable {
     let Width: Int?
     let Height: Int?
 
-    struct ItemUserData: Decodable {
+    struct ItemUserData: Decodable, Hashable {
         let PlaybackPositionTicks: Int64?
         let Played: Bool?
         let PlayedPercentage: Double?
@@ -89,10 +91,6 @@ final class EmbyClient: ObservableObject {
     @Published var token: String = UserDefaults.standard.string(forKey: "emby_token") ?? ""
     @Published var userId: String = UserDefaults.standard.string(forKey: "emby_userid") ?? ""
     @Published var username: String = UserDefaults.standard.string(forKey: "emby_username") ?? ""
-
-    /// Diagnostic note from the last people fetch: what each endpoint
-    /// actually answered, shown in the UI when the cast row stays empty.
-    @Published var lastPeopleDiag: String = ""
 
     /// API base actually in use (server + optional "/emby"), decided at login.
     private(set) var base: String = UserDefaults.standard.string(forKey: "emby_base") ?? ""
@@ -212,70 +210,6 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(EmbyItem.self, from: data)
     }
 
-    /// People-only fetch, tried through several endpoint shapes and parsed
-    /// with JSONSerialization on purpose (strict Decodable fails the whole
-    /// cast when one person's field has an unexpected type). The first
-    /// attempt goes through the list endpoint with an Ids filter, the same
-    /// route shape the library lists use. Every attempt records a short
-    /// diagnostic note so an empty cast can be traced to what the server
-    /// actually answered.
-    func fetchPeople(id: String) async -> [EmbyPerson] {
-        let attempts: [(label: String, path: String, viaList: Bool)] = [
-            ("列表", "/Users/\(userId)/Items?Ids=\(id)&Fields=People,Overview&EnableUserData=true", true),
-            ("詳情A", "/Users/\(userId)/Items/\(id)?Fields=People&EnableUserData=true", false),
-            ("詳情B", "/Users/\(userId)/Items/\(id)", false),
-            ("詳情C", "/Items/\(id)?UserId=\(userId)&Fields=People", false)
-        ]
-        var notes: [String] = []
-        for att in attempts {
-            let (people, note) = await fetchPeopleAttempt(path: att.path, viaList: att.viaList)
-            notes.append("\(att.label)：\(note)")
-            if !people.isEmpty {
-                lastPeopleDiag = notes.joined(separator: "；")
-                return people
-            }
-        }
-        lastPeopleDiag = notes.joined(separator: "；")
-        return []
-    }
-
-    private func fetchPeopleAttempt(path: String, viaList: Bool) async -> ([EmbyPerson], String) {
-        guard let (data, resp) = try? await URLSession.shared.data(for: makeRequest(path: path)) else {
-            return ([], "請求失敗")
-        }
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return ([], "HTTP \(status) 非JSON（\(data.count)字節）")
-        }
-        var itemObj = obj
-        if viaList {
-            guard let items = obj["Items"] as? [[String: Any]], let first = items.first else {
-                return ([], "HTTP \(status) 列表無此條目")
-            }
-            itemObj = first
-        }
-        guard let arr = itemObj["People"] as? [[String: Any]] else {
-            let keys = itemObj.keys.sorted().prefix(8).joined(separator: ",")
-            return ([], "HTTP \(status) 無People欄位（鍵：\(keys)）")
-        }
-        let people = arr.compactMap { d -> EmbyPerson? in
-            let pid: String?
-            if let str = d["Id"] as? String {
-                pid = str
-            } else if let num = d["Id"] as? NSNumber {
-                pid = num.stringValue
-            } else {
-                pid = nil
-            }
-            return EmbyPerson(id: pid,
-                              name: d["Name"] as? String,
-                              role: d["Role"] as? String,
-                              type: d["Type"] as? String,
-                              primaryImageTag: d["PrimaryImageTag"] as? String)
-        }
-        return (people, "HTTP \(status) People \(arr.count) 條")
-    }
-
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
@@ -315,6 +249,7 @@ final class EmbyClient: ObservableObject {
     }
 
     func personImageURL(_ person: EmbyPerson, maxHeight: Int = 200) -> URL? {
+        if let remote = person.remoteImageURL, let u = URL(string: remote) { return u }
         guard let pid = person.Id, person.PrimaryImageTag != nil else { return nil }
         return URL(string: "\(base)/Items/\(pid)/Images/Primary?maxHeight=\(maxHeight)&api_key=\(token)")
     }
@@ -360,5 +295,95 @@ final class EmbyClient: ObservableObject {
         guard let body = try? JSONSerialization.data(withJSONObject: json) else { return }
         let req = makeRequest(path: path, method: "POST", body: body)
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+}
+
+// MARK: - TMDB credits (cast is fetched by the app itself, never from Emby)
+
+/// The user's Emby server returns no People data at all (verified by the
+/// v2.3 diagnostics: every people endpoint answered 200 without a People
+/// field), so the app looks cast & crew up on TMDB itself, matched by
+/// title + year. Needs a free TMDB API key (v3), entered in Settings and
+/// kept in UserDefaults under "tmdb_api_key".
+actor TMDBClient {
+    static let shared = TMDBClient()
+    private var cache: [String: [EmbyPerson]] = [:]
+
+    private var apiKey: String {
+        (UserDefaults.standard.string(forKey: "tmdb_api_key") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func fetchPeople(for item: EmbyItem) async -> [EmbyPerson] {
+        if let hit = cache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return [] }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        var found: [EmbyPerson] = []
+        if let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) {
+            found = await credits(mediaType: mediaType, tmdbId: tmdbId)
+        }
+        cache[item.Id] = found
+        return found
+    }
+
+    private func searchId(mediaType: String, name: String, year: Int?) async -> Int? {
+        if let hit = await searchOnce(mediaType: mediaType, name: name, year: year) {
+            return hit
+        }
+        // The server sometimes stamps a wrong production year; retry bare.
+        if year != nil {
+            return await searchOnce(mediaType: mediaType, name: name, year: nil)
+        }
+        return nil
+    }
+
+    private func searchOnce(mediaType: String, name: String, year: Int?) async -> Int? {
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/\(mediaType)")
+        var q = [URLQueryItem(name: "api_key", value: apiKey),
+                 URLQueryItem(name: "query", value: name),
+                 URLQueryItem(name: "language", value: "zh-CN"),
+                 URLQueryItem(name: "include_adult", value: "false")]
+        if let year {
+            q.append(URLQueryItem(name: mediaType == "movie" ? "year" : "first_air_date_year", value: String(year)))
+        }
+        comps?.queryItems = q
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = obj["results"] as? [[String: Any]],
+              let first = results.first else { return nil }
+        return (first["id"] as? NSNumber)?.intValue
+    }
+
+    private func credits(mediaType: String, tmdbId: Int) async -> [EmbyPerson] {
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/credits")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        func makePerson(_ d: [String: Any], type: String, role: String?) -> EmbyPerson {
+            var p = EmbyPerson(id: nil,
+                               name: d["name"] as? String,
+                               role: role,
+                               type: type,
+                               primaryImageTag: nil)
+            if let path = d["profile_path"] as? String {
+                p.remoteImageURL = "https://image.tmdb.org/t/p/w185" + path
+            }
+            return p
+        }
+        var out: [EmbyPerson] = []
+        if let crew = obj["crew"] as? [[String: Any]] {
+            for d in crew where (d["job"] as? String) == "Director" {
+                out.append(makePerson(d, type: "Director", role: nil))
+            }
+        }
+        if let cast = obj["cast"] as? [[String: Any]] {
+            for d in cast.prefix(18) {
+                out.append(makePerson(d, type: "Actor", role: d["character"] as? String))
+            }
+        }
+        return out
     }
 }

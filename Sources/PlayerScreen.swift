@@ -73,7 +73,14 @@ struct PlayerScreen: View {
                     if state == .readyToPlay { reloadTracks() }
                 }
                 .ignoresSafeArea()
-                .onTapGesture { pokeControls() }
+            // Tap layer above the video: KSPlayer's UIKit view swallows taps
+            // with its own gesture recognizers, so a tap gesture attached to
+            // the representable never fires once playback is running. This
+            // SwiftUI layer sits on top and reliably receives the tap.
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { toggleControls() }
             if isBuffering && !isEnded {
                 ProgressView()
                     .tint(.white)
@@ -111,6 +118,7 @@ struct PlayerScreen: View {
     // MARK: - Liquid-glass chrome
 
     private var chrome: some View {
+        GlassEffectContainer(spacing: 16) {
         ZStack {
             VStack {
                 HStack(alignment: .top, spacing: 10) {
@@ -122,7 +130,7 @@ struct PlayerScreen: View {
                             .font(.headline)
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .glassEffect(.regular, in: Circle())
+                            .glassEffect(.regular.interactive(), in: Circle())
                     }
                     .buttonStyle(.plain)
                     Text(item.Name)
@@ -149,7 +157,7 @@ struct PlayerScreen: View {
                         .font(.system(size: 30))
                         .foregroundColor(.white)
                         .frame(width: 68, height: 68)
-                        .glassEffect(.regular, in: Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
                 skipButton(icon: "goforward.15", seconds: 15)
@@ -161,6 +169,7 @@ struct PlayerScreen: View {
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
+        }
         }
     }
 
@@ -273,7 +282,7 @@ struct PlayerScreen: View {
                 .font(.system(size: 22))
                 .foregroundColor(.white)
                 .frame(width: 52, height: 52)
-                .glassEffect(.regular, in: Circle())
+                .glassEffect(.regular.interactive(), in: Circle())
         }
         .buttonStyle(.plain)
     }
@@ -292,6 +301,14 @@ struct PlayerScreen: View {
 
     private func seek(to time: Double) {
         coordinator.playerLayer?.seek(time: time, autoPlay: true) { _ in }
+    }
+
+    private func toggleControls() {
+        if showControls && isPlaying {
+            withAnimation { showControls = false }
+        } else {
+            pokeControls()
+        }
     }
 
     private func pokeControls() {

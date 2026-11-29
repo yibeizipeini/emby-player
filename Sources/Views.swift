@@ -170,6 +170,9 @@ struct HomeView: View {
                     .padding(.vertical)
                 }
             }
+            .navigationDestination(for: EmbyItem.self) { item in
+                ItemDestination(item: item)
+            }
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -194,9 +197,7 @@ struct HomeView: View {
     private var hero: some View {
         TabView(selection: $heroIndex) {
             ForEach(Array(heroItems.enumerated()), id: \.element.id) { idx, item in
-                NavigationLink {
-                    ItemDestination(item: item)
-                } label: {
+                NavigationLink(value: item) {
                     HeroCell(item: item)
                 }
                 .buttonStyle(.plain)
@@ -322,9 +323,7 @@ struct PosterRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(items) { item in
-                        NavigationLink {
-                            ItemDestination(item: item)
-                        } label: {
+                        NavigationLink(value: item) {
                             PosterCell(item: item)
                         }
                         .buttonStyle(.plain)
@@ -353,9 +352,7 @@ struct PosterGridView: View {
                 }
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
-                        NavigationLink {
-                            ItemDestination(item: item)
-                        } label: {
+                        NavigationLink(value: item) {
                             PosterCell(item: item)
                         }
                         .buttonStyle(.plain)
@@ -398,9 +395,7 @@ struct LibraryView: View {
                 }
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
-                        NavigationLink {
-                            ItemDestination(item: item)
-                        } label: {
+                        NavigationLink(value: item) {
                             PosterCell(item: item)
                         }
                         .buttonStyle(.plain)
@@ -491,9 +486,7 @@ struct SeriesView: View {
                     Text(ov).font(.footnote).foregroundColor(.secondary)
                 }
                 ForEach(episodes) { ep in
-                    NavigationLink {
-                        DetailView(item: ep)
-                    } label: {
+                    NavigationLink(value: ep) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(episodeTitle(ep)).font(.body)
                             if let pct = ep.UserData?.PlayedPercentage, pct > 0, pct < 100 {
@@ -549,10 +542,10 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header
                     VStack(alignment: .leading, spacing: 18) {
+                        infoRow
                         playBlock
                         overviewBlock
                         castBlock
-                        castDiagBlock
                         if isSeries {
                             episodesBlock
                         }
@@ -582,50 +575,74 @@ struct DetailView: View {
     private var header: some View {
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: 430)
+            .frame(height: 380)
             .overlay { backdropImage }
             .overlay {
-                LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.88)],
+                LinearGradient(colors: [.clear, .black.opacity(0.30), .black.opacity(0.75)],
                                startPoint: .top, endPoint: .bottom)
-            }
-            .overlay(alignment: .bottomLeading) {
-                headerInfo
-                    .padding(.horizontal)
-                    .padding(.bottom, 16)
             }
             .clipped()
     }
 
-    /// Rex-style immersive header text: the title sits on the artwork
-    /// itself, with the meta line and genre chips under it.
-    private var headerInfo: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text(current.Name)
-                .font(.system(size: 33, weight: .bold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 2)
-            if !metaParts.isEmpty {
-                Text(metaParts.joined(separator: " · "))
-                    .font(.subheadline)
-                    .foregroundColor(.white.opacity(0.88))
-                    .shadow(color: .black.opacity(0.45), radius: 6, x: 0, y: 1)
-            }
-            if let genres = current.Genres, !genres.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(genres, id: \.self) { g in
-                            Text(g)
-                                .font(.caption)
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .glassChip()
+    /// Info head under the banner (official-Emby style): small poster on
+    /// the left; title, meta line and genre chips on the right.
+    private var infoRow: some View {
+        HStack(alignment: .top, spacing: 14) {
+            infoPoster
+            VStack(alignment: .leading, spacing: 7) {
+                Text(current.Name)
+                    .font(.title3).bold()
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                if !metaParts.isEmpty {
+                    Text(metaParts.joined(separator: " · "))
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.85))
+                }
+                if let genres = current.Genres, !genres.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(genres, id: \.self) { g in
+                                Text(g)
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .glassChip()
+                            }
                         }
                     }
                 }
+                Spacer(minLength: 0)
             }
         }
+    }
+
+    private var infoPoster: some View {
+        Group {
+            if let url = client.imageURL(current, maxHeight: 420) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        infoPosterPlaceholder
+                    }
+                }
+            } else {
+                infoPosterPlaceholder
+            }
+        }
+        .frame(width: 92, height: 138)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var infoPosterPlaceholder: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.10))
+            .overlay(
+                Image(systemName: "film")
+                    .foregroundColor(.white.opacity(0.5))
+            )
     }
 
     private var backdropImage: some View {
@@ -811,19 +828,6 @@ struct DetailView: View {
         return episodes.filter { $0.ParentIndexNumber == s }
     }
 
-    /// Shown only when the cast row is empty: what the server actually
-    /// answered for each people endpoint, so an empty cast is traceable
-    /// instead of a silent blank.
-    @ViewBuilder
-    private var castDiagBlock: some View {
-        if people.isEmpty && !client.lastPeopleDiag.isEmpty {
-            Text("演員數據診斷：" + client.lastPeopleDiag)
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.55))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     @ViewBuilder
     private var episodesBlock: some View {
         if !episodes.isEmpty {
@@ -854,10 +858,7 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(shownEpisodes) { ep in
-                            NavigationLink {
-                                DetailView(item: ep)
-                                    .id(ep.Id)
-                            } label: {
+                            NavigationLink(value: ep) {
                                 EpisodeCard(episode: ep)
                             }
                             .buttonStyle(.plain)
@@ -889,11 +890,9 @@ struct DetailView: View {
         if detail == nil, let d = try? await client.fetchItemDetail(id: base.Id) {
             detail = d
         }
-        if let p = current.People, !p.isEmpty {
-            people = p
-        } else {
-            people = await client.fetchPeople(id: base.Id)
-        }
+        // Cast never comes from the Emby server (it returns no People data
+        // at all); the app looks the credits up on TMDB itself.
+        people = await TMDBClient.shared.fetchPeople(for: base)
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
@@ -1099,9 +1098,7 @@ struct SearchView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(results) { item in
-                        NavigationLink {
-                            ItemDestination(item: item)
-                        } label: {
+                        NavigationLink(value: item) {
                             PosterCell(item: item)
                         }
                         .buttonStyle(.plain)
@@ -1200,6 +1197,8 @@ struct LibrariesView: View {
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var confirmLogout = false
+    @AppStorage("tmdb_api_key") private var tmdbKey = ""
+    @State private var tmdbDraft = ""
 
     var body: some View {
         ZStack {
@@ -1209,15 +1208,8 @@ struct SettingsView: View {
                     settingRow(title: "伺服器", value: client.server)
                     settingRow(title: "帳號", value: client.username)
                     settingRow(title: "播放內核", value: "KSPlayer · FFmpeg 直放")
-                    settingRow(title: "版本", value: "2.3")
-                    if !client.lastPeopleDiag.isEmpty {
-                        Text("演員診斷：" + client.lastPeopleDiag)
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.6))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .glassCard(cornerRadius: 14)
-                    }
+                    settingRow(title: "版本", value: "2.4")
+                    tmdbRow
                     Button {
                         confirmLogout = true
                     } label: {
@@ -1238,6 +1230,35 @@ struct SettingsView: View {
             Button("登出", role: .destructive) { client.logout() }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private var tmdbRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("TMDB 演員數據")
+                    .foregroundColor(.white.opacity(0.65))
+                Spacer()
+                Text(tmdbKey.isEmpty ? "未填密鑰" : "已啟用")
+                    .foregroundStyle(.white)
+            }
+            TextField("貼上 TMDB API 密鑰 (v3)", text: $tmdbDraft)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            HStack(alignment: .bottom) {
+                Text("演員表由 App 自己去 TMDB 查（Emby 伺服器沒有演員數據）。密鑰免費：themoviedb.org 註冊後，頭像 → 設定 → API 裡建立。")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.55))
+                Spacer()
+                Button("保存") {
+                    tmdbKey = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                .font(.subheadline).bold()
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 14)
+        .onAppear { tmdbDraft = tmdbKey }
     }
 
     private func settingRow(title: String, value: String) -> some View {

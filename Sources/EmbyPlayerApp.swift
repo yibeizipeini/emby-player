@@ -31,10 +31,16 @@ struct MainTabView: View {
                 .tabItem { Label("首頁", systemImage: "house.fill") }
             NavigationStack {
                 LibrariesView()
+                    .navigationDestination(for: EmbyItem.self) { item in
+                        ItemDestination(item: item)
+                    }
             }
             .tabItem { Label("資源庫", systemImage: "rectangle.stack.fill") }
             NavigationStack {
                 SearchView()
+                    .navigationDestination(for: EmbyItem.self) { item in
+                        ItemDestination(item: item)
+                    }
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             NavigationStack {
