@@ -6,7 +6,7 @@ options:
 packages:
   KSPlayer:
     url: https://github.com/kingslay/KSPlayer
-    branch: main
+    version: 2.3.4
 targets:
   EmbyPlayer:
     type: application
@@ -14,8 +14,6 @@ targets:
     sources:
       - Sources
     dependencies:
-      - package: KSPlayer
-        product: KSPlayerUI
       - package: KSPlayer
         product: KSPlayer
     info:
