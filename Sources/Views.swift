@@ -1675,14 +1675,9 @@ struct SearchView: View {
 
 struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
-    @State private var server = ""
-    @State private var user = ""
-    @State private var pass = ""
-    @State private var busy = false
-    @State private var errorText = ""
-    @State private var savedTip = false
-    @State private var editing = false
     @State private var counts: EmbyClient.ItemCounts?
+    @State private var savedTip = false
+    @State private var showEdit = false
     @AppStorage("emby_note") private var note = ""
 
     var body: some View {
@@ -1697,21 +1692,18 @@ struct AccountView: View {
                             .font(.footnote)
                             .foregroundColor(.green)
                     }
-                    if !errorText.isEmpty {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundColor(.red)
-                    }
                 }
                 .padding()
             }
         }
         .navigationTitle("资源库")
-        .onAppear {
-            if server.isEmpty { server = client.server }
-            if user.isEmpty { user = client.username }
-        }
         .task { await loadCounts() }
+        .sheet(isPresented: $showEdit) {
+            AccountEditView {
+                savedTip = true
+                Task { await loadCounts() }
+            }
+        }
     }
 
     private func loadCounts() async {
@@ -1762,89 +1754,133 @@ struct AccountView: View {
                 Text("Emby 登录信息")
                     .font(.headline)
                 Spacer()
-                Text(client.username)
-                    .font(.subheadline)
-                    .foregroundColor(Color(UIColor.label).opacity(0.6))
-                if !editing {
-                    Button("编辑") { startEdit() }
-                        .font(.subheadline).bold()
-                }
+                Button("编辑账号") { showEdit = true }
+                    .font(.subheadline).bold()
             }
             VStack(spacing: 0) {
-                acctField(icon: "server.rack") {
-                    TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(!editing)
-                }
+                acctRow(icon: "server.rack", value: client.server.isEmpty ? "—" : client.server)
                 Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctField(icon: "person.fill") {
-                    TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(!editing)
-                }
+                acctRow(icon: "person.fill", value: client.username.isEmpty ? "—" : client.username)
                 Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctField(icon: "lock.fill") {
-                    if editing {
-                        SecureField("", text: $pass, prompt: Text("密码（修改时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                    } else {
-                        Text("••••••••")
-                            .foregroundColor(Color(UIColor.label).opacity(0.6))
-                    }
-                }
+                acctRow(icon: "lock.fill", value: "••••••••")
                 Divider().overlay(Color(UIColor.label).opacity(0.25))
-                acctField(icon: "note.text") {
-                    if editing {
-                        TextField("", text: $note, prompt: Text("备注，如：主账号 / 家里服务器").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                            .textInputAutocapitalization(.never)
-                    } else {
-                        Text(note.isEmpty ? "无备注" : note)
-                            .foregroundColor(note.isEmpty ? Color(UIColor.label).opacity(0.45) : Color(UIColor.label))
-                            .lineLimit(1)
-                    }
-                }
+                acctRow(icon: "note.text", value: note.isEmpty ? "无备注" : note, dim: note.isEmpty)
             }
-            if editing {
-                HStack(spacing: 12) {
-                    Button("取消") {
-                        editing = false
-                        pass = ""
-                        errorText = ""
-                        server = client.server
-                        user = client.username
-                    }
-                    .font(.headline)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 6)
-                    Button {
-                        Task { await saveLogin() }
-                    } label: {
-                        if busy {
-                            ProgressView().tint(Color(UIColor.label))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                        } else {
-                            Text("保存并重新登录")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                        }
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
-                }
-            } else {
-                Text("点右上角「编辑」后才能修改服务器、账号、密码和备注（备注改完即存，不用输密码）。")
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.55))
-            }
+            Text("登录信息只读展示；要改服务器、账号、密码或备注，点右上角「编辑账号」在单独页面里改。")
+                .font(.caption)
+                .foregroundColor(Color(UIColor.label).opacity(0.55))
         }
         .padding(16)
         .glassCard(cornerRadius: 16)
     }
 
-    private func acctField<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
+    private func acctRow(icon: String, value: String, dim: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .frame(width: 22)
+                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+            Text(value)
+                .foregroundColor(Color(UIColor.label).opacity(dim ? 0.45 : 1))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 12)
+    }
+}
+
+/// Account editing lives on its own page (his pick: login display and
+/// editing separated). Credential drafts only reach the client when he
+/// taps 保存并重新登录; the note binds straight to AppStorage, so it saves
+/// as he types with no password involved.
+struct AccountEditView: View {
+    @EnvironmentObject var client: EmbyClient
+    @Environment(\.dismiss) private var dismiss
+    let onSaved: () -> Void
+    @State private var server = ""
+    @State private var user = ""
+    @State private var pass = ""
+    @State private var busy = false
+    @State private var errorText = ""
+    @AppStorage("emby_note") private var note = ""
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(spacing: 0) {
+                            editRow(icon: "server.rack") {
+                                TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            Divider().overlay(Color(UIColor.label).opacity(0.25))
+                            editRow(icon: "person.fill") {
+                                TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            Divider().overlay(Color(UIColor.label).opacity(0.25))
+                            editRow(icon: "lock.fill") {
+                                SecureField("", text: $pass, prompt: Text("密码（保存时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            }
+                            Divider().overlay(Color(UIColor.label).opacity(0.25))
+                            editRow(icon: "note.text") {
+                                TextField("", text: $note, prompt: Text("备注，如：主账号 / 家里服务器").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    .textInputAutocapitalization(.never)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                        .glassCard(cornerRadius: 16)
+
+                        Text("备注改完即存，不用输密码；服务器、用户名、密码要点下面的保存才生效。")
+                            .font(.caption)
+                            .foregroundColor(Color(UIColor.label).opacity(0.55))
+
+                        if !errorText.isEmpty {
+                            Text(errorText)
+                                .font(.footnote)
+                                .foregroundColor(.red)
+                        }
+
+                        Button {
+                            Task { await save() }
+                        } label: {
+                            if busy {
+                                ProgressView().tint(Color(UIColor.label))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            } else {
+                                Text("保存并重新登录")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                        .buttonStyle(.glassProminent)
+                        .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("编辑账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onAppear {
+                server = client.server
+                user = client.username
+            }
+        }
+    }
+
+    private func editRow<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .frame(width: 22)
@@ -1855,25 +1891,13 @@ struct AccountView: View {
         .padding(.vertical, 12)
     }
 
-    private func startEdit() {
-        server = client.server
-        user = client.username
-        pass = ""
-        errorText = ""
-        savedTip = false
-        editing = true
-    }
-
-    private func saveLogin() async {
+    private func save() async {
         busy = true
         errorText = ""
-        savedTip = false
         do {
             try await client.login(server: server, username: user, password: pass)
-            pass = ""
-            savedTip = true
-            editing = false
-            await loadCounts()
+            onSaved()
+            dismiss()
         } catch {
             errorText = error.localizedDescription
         }
@@ -1889,6 +1913,9 @@ struct SettingsView: View {
     @AppStorage("tmdb_api_key") private var tmdbKey = ""
     @State private var tmdbDraft = ""
     @State private var tmdbSaved = false
+    @State private var tmdbShowKey = false
+    @State private var tmdbTesting = false
+    @State private var tmdbTestOK: Bool?
     @State private var logFileURL: URL?
 
     var body: some View {
@@ -1907,7 +1934,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", title: "版本", value: "2.19")
+                        settingRow(icon: "info.circle", title: "版本", value: "2.20")
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2018,23 +2045,73 @@ struct SettingsView: View {
                     .background(tmdbKey.isEmpty ? Color(UIColor.label).opacity(0.12) : Color.green.opacity(0.25))
                     .clipShape(Capsule())
             }
-            TextField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
-                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                Group {
+                    if tmdbShowKey {
+                        TextField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
+                    } else {
+                        SecureField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
+                    }
+                }
+                .font(.system(.subheadline, design: .monospaced))
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                Button {
+                    tmdbShowKey.toggle()
+                } label: {
+                    Image(systemName: tmdbShowKey ? "eye.slash" : "eye")
+                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(Color(UIColor.label).opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             Text("演员表由 App 自己去 TMDB 查（Emby 服务器没有演员数据）。密钥免费：themoviedb.org 注册后，头像 → 设置 → API 里创建。")
                 .font(.caption2)
                 .foregroundColor(Color(UIColor.label).opacity(0.55))
-            HStack {
-                Spacer()
-                if tmdbSaved {
+            HStack(spacing: 14) {
+                if tmdbTesting {
+                    Text("验证中…")
+                        .font(.subheadline)
+                        .foregroundColor(Color(UIColor.label).opacity(0.55))
+                } else if let ok = tmdbTestOK {
+                    Text(ok ? "密钥有效" : "密钥无效或网络不通")
+                        .font(.subheadline)
+                        .foregroundColor(ok ? .green : .red)
+                } else if tmdbSaved {
                     Text("已保存")
                         .font(.subheadline)
                         .foregroundColor(.green)
                 }
+                Spacer()
+                if !tmdbKey.isEmpty || !tmdbDraft.isEmpty {
+                    Button("清除") {
+                        tmdbDraft = ""
+                        tmdbKey = ""
+                        tmdbSaved = false
+                        tmdbTestOK = nil
+                    }
+                    .font(.subheadline)
+                    .foregroundColor(.red)
+                }
+                Button("验证") {
+                    let draft = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    tmdbTesting = true
+                    tmdbTestOK = nil
+                    tmdbSaved = false
+                    Task {
+                        tmdbTestOK = await TMDBClient.shared.verify(key: draft)
+                        tmdbTesting = false
+                    }
+                }
+                .font(.subheadline).bold()
+                .disabled(tmdbTesting || tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("保存") {
                     tmdbKey = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     tmdbSaved = true
+                    tmdbTestOK = nil
                 }
                 .font(.subheadline).bold()
             }

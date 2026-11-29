@@ -392,6 +392,15 @@ actor TMDBClient {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Checks a candidate key against TMDB's configuration endpoint.
+    func verify(key: String) async -> Bool {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty,
+              let url = URL(string: "https://api.themoviedb.org/3/configuration?api_key=\(k)") else { return false }
+        guard let (_, resp) = try? await URLSession.shared.data(from: url) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     func fetchPeople(for item: EmbyItem) async -> [EmbyPerson] {
         if let hit = cache[item.Id] { return hit }
         guard !apiKey.isEmpty else { return [] }

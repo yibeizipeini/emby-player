@@ -125,9 +125,11 @@ struct PlayerScreen: View {
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
-            episodePanel
+            if showEpisodes {
+                episodePanel
                     .transition(.move(edge: .trailing))
                     .zIndex(10)
+            }
         }
         .task(id: controlsGeneration) {
             // A newer poke cancels this task. A cancelled sleep must NOT
