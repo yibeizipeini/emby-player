@@ -82,6 +82,8 @@ final class ImageCacheStore {
 /// served from ImageCacheStore when possible.
 struct CachedImageView: View {
     let url: URL
+    // 主图拉不到时试的兜底图（单集卡退回剧集剧照用）
+    var fallbackURL: URL? = nil
     @State private var image: UIImage?
 
     var body: some View {
@@ -101,6 +103,15 @@ struct CachedImageView: View {
                 return
             }
             image = await ImageCacheStore.shared.load(url: url)
+            // 主图拉不到（404 等）退兜底图，避免整张卡空白
+            // （他 2026-12-01 反馈查看全部页部分剧集图没加载出来）
+            if image == nil, let fallbackURL, fallbackURL != url {
+                if let hit = ImageCacheStore.shared.cachedImage(for: fallbackURL) {
+                    image = hit
+                    return
+                }
+                image = await ImageCacheStore.shared.load(url: fallbackURL)
+            }
         }
     }
 }

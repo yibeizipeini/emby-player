@@ -522,23 +522,14 @@ struct PlayerScreen: View {
         pokeControls()
     }
 
-    // 倍速入口（他 2026-12-01 定稿）：从「更多」面板的滑杆挪到
-    // 右下角底部胶囊里、排在胶囊最左边；按钮显示当前倍数，
-    // 点开弹液态玻璃窗口（系统 Menu，iOS 26 原生玻璃弹出层，
-    // 与旁边音轨菜单同款）逐档选、当前档打勾
+    // 倍速入口：在右下角底部胶囊最左边，按钮显示当前倍数。
+    // 他 2026-12-01 先后否了系统 Menu（框太大）和自制小窗，
+    // 最终定：不要任何弹出框，点一下切下一档、循环切，
+    // 按钮上的数字即当前倍速，切换时有中央闪示确认
     private var rateMenu: some View {
-        Menu {
-            ForEach(rateSteps, id: \.self) { r in
-                Button {
-                    setRate(r)
-                } label: {
-                    if Float(r) == rate {
-                        Label(rateText(r) + "×", systemImage: "checkmark")
-                    } else {
-                        Text(rateText(r) + "×")
-                    }
-                }
-            }
+        Button {
+            let idx = rateSteps.firstIndex { Float($0) == rate } ?? 2
+            setRate(rateSteps[(idx + 1) % rateSteps.count])
         } label: {
             Text(rateText(Double(rate)) + "×")
                 .font(.callout).bold()
@@ -547,11 +538,12 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 2)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var morePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .bottom) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeMore() }
@@ -594,10 +586,10 @@ struct PlayerScreen: View {
                         showOverview = true
                     }
                 }
-                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
-                .padding(.bottom, 8)
-                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
+                .frame(width: min(geo.size.width - 32, 620))
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.bottom, 12)
             }
         }
     }
@@ -734,7 +726,7 @@ struct PlayerScreen: View {
     // the model every time the panel opens.
     private var subtitlePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: .bottom) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitles() }
@@ -799,18 +791,20 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: min(max(geo.size.width * 0.31, 280), 380))
-                .frame(maxHeight: .infinity)
-                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
+                .frame(width: min(geo.size.width - 32, 620))
+                .frame(maxHeight: geo.size.height * 0.82)
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.bottom, 12)
             }
         }
     }
 
     private var subtitleSettingsPanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: .bottom) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitleSettings() }
@@ -907,10 +901,12 @@ struct PlayerScreen: View {
                     .padding(.bottom, 12)
                     }
                 }
-                .frame(width: min(max(geo.size.width * 0.31, 280), 380))
-                .frame(maxHeight: .infinity)
-                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: min(geo.size.width - 32, 620))
+                .frame(maxHeight: geo.size.height * 0.82)
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.bottom, 12)
             }
         }
     }
@@ -1195,7 +1191,7 @@ struct PlayerScreen: View {
 
     private var episodePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: .bottom) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeEpisodePanel() }
@@ -1221,7 +1217,6 @@ struct PlayerScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     if episodes.isEmpty {
-                        Spacer()
                         VStack(spacing: 10) {
                             if let episodesError {
                                 Text(episodesError)
@@ -1247,7 +1242,7 @@ struct PlayerScreen: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        Spacer()
+                        .frame(height: 170)
                     } else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
@@ -1269,12 +1264,14 @@ struct PlayerScreen: View {
                             .padding(.bottom, 18)
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: geo.size.width < 600 ? geo.size.width * 0.94 : min(max(geo.size.width * 0.56, 420), 620))
-                .frame(maxHeight: .infinity)
-                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
+                .frame(width: min(geo.size.width - 32, 620))
+                .frame(maxHeight: geo.size.height * 0.82)
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.bottom, 12)
             }
         }
     }

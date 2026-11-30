@@ -515,6 +515,13 @@ final class EmbyClient: ObservableObject {
         return URL(string: "\(base)/Items/\(item.Id)/Images/Logo?api_key=\(token)")
     }
 
+    /// 按 id 直接拼 Backdrop 图址（不查标签）：单集卡兜底用——
+    /// 单集自己的图拉不到时，退回所属剧集的剧照
+    func backdropURL(forId id: String, maxWidth: Int = 640) -> URL? {
+        guard !id.isEmpty else { return nil }
+        return URL(string: "\(base)/Items/\(id)/Images/Backdrop?maxWidth=\(maxWidth)&api_key=\(token)")
+    }
+
     /// Wide banner image: the item's Backdrop when it has one, else its Primary.
     func backdropURL(_ item: EmbyItem, maxWidth: Int = 1920) -> URL? {
         if let tags = item.BackdropImageTags, !tags.isEmpty {

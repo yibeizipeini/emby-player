@@ -629,7 +629,7 @@ struct WideCard: View {
                 // 图走图片磁盘缓存（他 2026-12-01 选的优化 1）：进页
                 // 秒出，不再每次重新下载
                 if let url = tmdbImage ?? client.backdropURL(item, maxWidth: 640) {
-                    CachedImageView(url: url)
+                    CachedImageView(url: url, fallbackURL: episodeFallbackURL)
                 }
                 // 全部页卡上加料（优化 3）：左下「还剩 X 分钟」徽章、
                 // 右下 ▶ 直达续播；行内小卡不加、保持原样
@@ -695,6 +695,13 @@ struct WideCard: View {
                 tmdbImage = await TMDBClient.shared.fetchBackdropURL(for: item, size: "w780")
             }
         }
+    }
+
+    // 单集图兜底：单集自己的图（TMDB 剧照/服务器图）拉不到时，
+    // 退回所属剧集的服务器剧照，别让卡片空白
+    private var episodeFallbackURL: URL? {
+        guard item.type == "Episode", let sid = item.SeriesId, !sid.isEmpty else { return nil }
+        return client.backdropURL(forId: sid, maxWidth: 640)
     }
 
     private var remainText: String? {
@@ -1003,6 +1010,10 @@ struct DetailView: View {
     @State private var stills: [URL] = []
     @State private var isPlayed = false
     @State private var stillViewer: StillViewerTarget?
+    // 已成功加载过的条目 id：切底部 tab 再切回来时 .task 会重跑，
+    // load() 开头先重置全部状态再重拉，页面会闪一下、内容重排
+    // （他 2026-12-01 反馈「屏幕動一下」）；同一条目加载过就跳过
+    @State private var loadedForId: String?
 
     private var current: EmbyItem { detail ?? rootItem ?? item }
     private var isSeries: Bool { current.type == "Series" }
@@ -1558,6 +1569,8 @@ struct DetailView: View {
     }
 
     private func load() async {
+        // 同一条目已加载成功过：直接返回，不重置、不重拉（切 tab 回来无感）
+        if loadedForId == item.Id { return }
         // Reset first: this view must never render a previous title's data.
         detail = nil
         rootItem = nil
@@ -1603,6 +1616,9 @@ struct DetailView: View {
                 }
             }
         }
+        // 核心数据到手才标记已加载；拉不到（断网等）不标记，
+        // 下次进来还会重试
+        if detail != nil { loadedForId = item.Id }
     }
 }
 
@@ -2102,10 +2118,10 @@ struct EpisodeCard: View {
                         .font(.system(size: 11))
                         .foregroundColor(Color(UIColor.label).opacity(0.62))
                         .lineSpacing(1)
-                        .lineLimit(2)
+                        .lineLimit(3)
                 }
             }
-            .frame(width: 200, height: 54, alignment: .topLeading)
+            .frame(width: 200, height: 68, alignment: .topLeading)
         }
         .contentShape(Rectangle())
         .task(id: episode.Id) {
@@ -2613,7 +2629,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.54")
+                        Text("版本 2.55")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
