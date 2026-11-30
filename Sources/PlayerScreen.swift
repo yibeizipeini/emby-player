@@ -334,9 +334,9 @@ struct PlayerScreen: View {
                             reportStopped()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 38, height: 38)
                                 .glassEffect(.clear, in: Circle())
                                 // The one chrome button that had no explicit
                                 // hit shape: with glassEffect the tap could
@@ -356,15 +356,15 @@ struct PlayerScreen: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
-            HStack(spacing: 26) {
+            HStack(spacing: 28) {
                 skipButton(icon: "gobackward.15", seconds: -15)
                 Button {
                     togglePlay()
                 } label: {
                     Image(systemName: isEnded ? "arrow.counterclockwise" : (isPlaying ? "pause.fill" : "play.fill"))
-                        .font(.system(size: 25))
+                        .font(.system(size: 28))
                         .foregroundColor(.white)
-                        .frame(width: 60, height: 60)
+                        .frame(width: 66, height: 66)
                         .glassEffect(.clear, in: Circle())
                         .contentShape(Circle())
                 }
@@ -418,21 +418,22 @@ struct PlayerScreen: View {
                 .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 Spacer()
                 HStack(spacing: 2) {
+                    rateMenu
                     audioMenu
                     subtitleMenu
                     scaleMenu
                     moreMenu
                 }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
                 .glassEffect(.clear, in: Capsule())
             }
             HStack(spacing: 10) {
                 Text(formatTime(sliderValue))
-                    .font(.caption).bold().monospacedDigit()
+                    .font(.footnote).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .frame(width: 60)
+                    .frame(width: 64)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 GeometryReader { geo in
                     let w = geo.size.width
@@ -440,18 +441,18 @@ struct PlayerScreen: View {
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.white.opacity(0.28))
-                            .frame(height: isSeeking ? 6 : 4)
+                            .frame(height: isSeeking ? 7 : 5)
                         Capsule()
                             .fill(Color.white)
-                            .frame(width: w * frac, height: isSeeking ? 6 : 4)
+                            .frame(width: w * frac, height: isSeeking ? 7 : 5)
                         Circle()
                             .fill(Color.white)
-                            .frame(width: isSeeking ? 15 : 11, height: isSeeking ? 15 : 11)
+                            .frame(width: isSeeking ? 17 : 13, height: isSeeking ? 17 : 13)
                             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
-                            .offset(x: w * frac - (isSeeking ? 7.5 : 5.5))
+                            .offset(x: w * frac - (isSeeking ? 8.5 : 6.5))
                         if isSeeking {
                             Text(formatTime(sliderValue))
-                                .font(.caption).bold().monospacedDigit()
+                                .font(.footnote).bold().monospacedDigit()
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -478,10 +479,10 @@ struct PlayerScreen: View {
                 }
                 .frame(height: 24)
                 Text("-" + formatTime(max(totalTime - sliderValue, 0)))
-                    .font(.caption).bold().monospacedDigit()
+                    .font(.footnote).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .frame(width: 60)
+                    .frame(width: 64)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
@@ -492,9 +493,9 @@ struct PlayerScreen: View {
             openMore()
         } label: {
             Image(systemName: "ellipsis")
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundColor(.white)
-                .frame(width: 36, height: 34)
+                .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -513,19 +514,39 @@ struct PlayerScreen: View {
 
     private let rateSteps: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
-    private var rateIndexBinding: Binding<Double> {
-        Binding(
-            get: { Double(rateSteps.firstIndex(where: { Float($0) == rate }) ?? 2) },
-            set: { newVal in
-                let idx = min(max(Int(newVal.rounded()), 0), rateSteps.count - 1)
-                let r = rateSteps[idx]
-                if Float(r) != rate {
-                    rate = Float(r)
-                    coordinator.playerLayer?.player.playbackRate = Float(r)
+    private func setRate(_ r: Double) {
+        if Float(r) != rate {
+            rate = Float(r)
+            coordinator.playerLayer?.player.playbackRate = Float(r)
+        }
+        pokeControls()
+    }
+
+    // 倍速入口（他 2026-12-01 定稿）：从「更多」面板的滑杆挪到
+    // 右下角底部胶囊里、排在胶囊最左边；按钮显示当前倍数，
+    // 点开弹液态玻璃窗口（系统 Menu，iOS 26 原生玻璃弹出层，
+    // 与旁边音轨菜单同款）逐档选、当前档打勾
+    private var rateMenu: some View {
+        Menu {
+            ForEach(rateSteps, id: \.self) { r in
+                Button {
+                    setRate(r)
+                } label: {
+                    if Float(r) == rate {
+                        Label(rateText(r) + "×", systemImage: "checkmark")
+                    } else {
+                        Text(rateText(r) + "×")
+                    }
                 }
-                pokeControls()
             }
-        )
+        } label: {
+            Text(rateText(Double(rate)) + "×")
+                .font(.callout).bold()
+                .foregroundColor(.white)
+                .frame(minWidth: 40, minHeight: 38)
+                .padding(.horizontal, 2)
+                .contentShape(Rectangle())
+        }
     }
 
     private var morePanel: some View {
@@ -558,34 +579,6 @@ struct PlayerScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("倍速")
-                                .font(.caption).bold()
-                                .foregroundColor(.white.opacity(0.55))
-                            Spacer()
-                            Text(rateText(Double(rate)) + "×")
-                                .font(.title3).bold()
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                        }
-                        // 滑杆式（他 2026-11-30 在 4 个方案里选了 2）：6 档刻度，
-                        // 拖到哪档吸附哪档，下方一排小字标每档倍数
-                        Slider(value: rateIndexBinding, in: 0...5, step: 1)
-                            .tint(.white)
-                        HStack(spacing: 0) {
-                            ForEach(rateSteps, id: \.self) { r in
-                                Text(rateText(r))
-                                    .font(.caption2)
-                                    .foregroundColor(Float(r) == rate ? .white : .white.opacity(0.45))
-                                    .frame(maxWidth: .infinity)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
                     moreActionRow(icon: "list.bullet", title: "选集",
                                   show: currentItem.type == "Episode" || currentItem.SeriesId != nil) {
                         closeMore()
@@ -628,9 +621,9 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: scaleIcon)
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundColor(.white)
-                .frame(width: 36, height: 34)
+                .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -715,9 +708,9 @@ struct PlayerScreen: View {
             }
         } label: {
             Image(systemName: "waveform")
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundColor(.white)
-                .frame(width: 36, height: 34)
+                .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
     }
@@ -727,9 +720,9 @@ struct PlayerScreen: View {
             openSubtitles()
         } label: {
             Image(systemName: "captions.bubble")
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundColor(.white)
-                .frame(width: 36, height: 34)
+                .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -982,9 +975,6 @@ struct PlayerScreen: View {
                 Slider(value: subOpacityBinding(target), in: target == 0 ? 0.1...1.0 : 0.0...1.0)
                     .tint(.white)
             }
-            Text("点颜色即生效并返回上一页")
-                .font(.footnote)
-                .foregroundColor(.white.opacity(0.45))
         }
     }
 
@@ -1596,9 +1586,9 @@ struct PlayerScreen: View {
             pokeControls()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 19))
+                .font(.system(size: 21))
                 .foregroundColor(.white)
-                .frame(width: 46, height: 46)
+                .frame(width: 51, height: 51)
                 .glassEffect(.clear, in: Circle())
                 .contentShape(Circle())
         }
@@ -1753,27 +1743,27 @@ struct PlayerScreen: View {
     // MARK: - Status pill (network speed / clock / battery), liquid glass
 
     private var statusText: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if !resolutionLabel.isEmpty {
                 Text(resolutionLabel)
                     .lineLimit(1)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
                     .background(.white.opacity(0.18))
                     .clipShape(Capsule())
             }
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Image(systemName: "arrow.down")
-                    .font(.caption2).bold()
+                    .font(.caption).bold()
                 Text(speedText)
             }
             Text(clockText)
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Image(systemName: batteryIcon)
                 Text(batteryText)
             }
         }
-        .font(.caption2).bold()
+        .font(.caption).bold()
         .foregroundColor(.white.opacity(0.75))
     }
 
