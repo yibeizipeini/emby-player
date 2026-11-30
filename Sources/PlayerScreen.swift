@@ -551,7 +551,7 @@ struct PlayerScreen: View {
 
     private var morePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: .topTrailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeMore() }
@@ -579,24 +579,23 @@ struct PlayerScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    moreActionRow(icon: "list.bullet", title: "选集",
+                    moreActionRow(icon: "rectangle.stack", title: "选集",
                                   show: currentItem.type == "Episode" || currentItem.SeriesId != nil) {
                         closeMore()
                         openEpisodePicker()
                     }
-                    moreActionRow(icon: "slider.horizontal.3", title: "字幕设置", show: true) {
+                    moreActionRow(icon: "captions.bubble", title: "字幕设置", show: true) {
                         closeMore()
                         openSubtitleSettings()
                     }
-                    moreActionRow(icon: "text.alignleft", title: "简介",
+                    moreActionRow(icon: "info.circle", title: "简介",
                                   show: currentItem.Overview?.isEmpty == false) {
                         closeMore()
                         showOverview = true
                     }
-                    Spacer()
                 }
                 .frame(width: min(max(geo.size.width * 0.36, 280), 420))
-                .frame(maxHeight: .infinity)
+                .padding(.bottom, 8)
                 .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
             }

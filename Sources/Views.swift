@@ -2434,48 +2434,6 @@ struct AccountEditView: View {
 
 // MARK: - Settings (tab)
 
-/// 播放缓存二级页（他 2026-12-01 定：点设置里的「播放缓存」行
-/// 进这里逐档选、选中打勾；不要系统菜单弹窗、不要行内胶囊）
-struct PlaybackCacheView: View {
-    @AppStorage("playback_cache_mb") private var playbackCacheMB = 200
-
-    var body: some View {
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array([100, 200, 300, 500].enumerated()), id: \.element) { idx, mb in
-                        Button {
-                            playbackCacheMB = mb
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text("\(mb) MB")
-                                    .foregroundStyle(Color(UIColor.label))
-                                Spacer()
-                                if playbackCacheMB == mb {
-                                    Image(systemName: "checkmark")
-                                        .font(.subheadline).bold()
-                                        .foregroundColor(.blue)
-                                }
-                            }
-                            .padding(14)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if idx < 3 {
-                            Divider().padding(.leading, 14)
-                        }
-                    }
-                }
-                .glassCard(cornerRadius: 14)
-                .padding()
-            }
-        }
-        .navigationTitle("播放缓存")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
@@ -2483,6 +2441,7 @@ struct SettingsView: View {
     // demuxer-max-bytes（后向缓存取一半）；他 2026-12-01 要求
     // 设置页能调，就是为了切字幕语言时少卡顿
     @AppStorage("playback_cache_mb") private var playbackCacheMB = 200
+    @State private var showCachePicker = false
     @State private var logFileURL: URL?
     @State private var cacheSizeText: String = "计算中"
     @State private var cacheCleared = false
@@ -2505,11 +2464,12 @@ struct SettingsView: View {
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
                         Divider().padding(.leading, 56)
-                        // 播放缓存进二级页选（他 2026-12-01 定：不要
-                        // 系统 Menu 的巨型弹窗、也不要行内胶囊按钮，
-                        // 点行进二级页、页里逐档打勾选）
-                        NavigationLink {
-                            PlaybackCacheView()
+                        // 播放缓存在行旁边开小窗选（他 2026-12-01
+                        // 最终定：不要系统 Menu 的巨型弹窗、不要行内
+                        // 胶囊、也不要跳二级页，就贴着这一行弹个
+                        // 紧凑小窗逐档打勾）
+                        Button {
+                            showCachePicker = true
                         } label: {
                             HStack(spacing: 12) {
                                 settingsIcon("play.circle", .blue)
@@ -2518,14 +2478,44 @@ struct SettingsView: View {
                                 Spacer()
                                 Text("\(playbackCacheMB) MB")
                                     .foregroundColor(.secondary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2).bold()
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
                             .padding(14)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .popover(isPresented: $showCachePicker, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                            VStack(spacing: 0) {
+                                ForEach(Array([100, 200, 300, 500].enumerated()), id: \.element) { idx, mb in
+                                    Button {
+                                        playbackCacheMB = mb
+                                        showCachePicker = false
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Text("\(mb) MB")
+                                                .foregroundStyle(Color(UIColor.label))
+                                            Spacer()
+                                            if playbackCacheMB == mb {
+                                                Image(systemName: "checkmark")
+                                                    .font(.subheadline).bold()
+                                                    .foregroundColor(.blue)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .frame(height: 44)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < 3 {
+                                        Divider().padding(.leading, 16)
+                                    }
+                                }
+                            }
+                            .frame(width: 240)
+                            .presentationCompactAdaptation(.popover)
+                        }
                         Divider().padding(.leading, 56)
                         Button {
                             clearCache()
@@ -2579,7 +2569,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.52")
+                        Text("版本 2.53")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
