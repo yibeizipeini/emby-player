@@ -321,7 +321,7 @@ public final class MPVPlayerViewController: UIViewController {
     private var wasPlayingBeforeBackground = false
     private var lastSubtitleStyleKey: String?
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
         metalLayer.frame = view.bounds
@@ -337,7 +337,7 @@ public final class MPVPlayerViewController: UIViewController {
         }
     }
 
-    override func viewDidLayoutSubviews() {
+    public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         metalLayer.frame = view.bounds
         if view.bounds.width > 1, view.bounds.height > 1 {
