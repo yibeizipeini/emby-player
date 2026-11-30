@@ -1151,7 +1151,7 @@ struct DetailView: View {
                 let collapsible = ov.count > 110
                 ZStack(alignment: .bottom) {
                     Text(ov)
-                        .font(.body)
+                        .font(.subheadline)
                         .foregroundStyle(Color(UIColor.label).opacity(0.92))
                         .lineSpacing(4)
                         .lineLimit(overviewExpanded ? nil : 4)
@@ -1284,14 +1284,16 @@ struct DetailView: View {
                         }
                     }
                 }
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach(shownEpisodes) { ep in
-                        Button {
-                            playItem = ep
-                        } label: {
-                            EpisodeRow(episode: ep)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(shownEpisodes) { ep in
+                            Button {
+                                playItem = ep
+                            } label: {
+                                EpisodeCard(episode: ep)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1543,14 +1545,16 @@ struct PersonCell: View {
 
 // 剧集改竖排列表（他 2026-11-30 在 3 个方案里选了 2，原横排卡片
 // 文字塞太满不好看）：一集一行，左小图、右标题+时长+简介 2 行
-struct EpisodeRow: View {
+struct EpisodeCard: View {
     @EnvironmentObject var client: EmbyClient
     let episode: EmbyItem
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
+    // 横滑小卡（他 2026-11-30 选 3 并定：图缩小、简介字体更小、
+    // 时长移到图上右下角徽章，不再占文字区）
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             Group {
                 if let url = client.imageURL(episode, maxHeight: 300) ?? tmdbStill {
                     AsyncImage(url: url) { phase in
@@ -1566,7 +1570,7 @@ struct EpisodeRow: View {
                         .overlay(Image(systemName: "play.rectangle").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
             }
-            .frame(width: 128, height: 72)
+            .frame(width: 148, height: 83)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(alignment: .topTrailing) {
                 if episode.UserData?.Played == true {
@@ -1576,40 +1580,45 @@ struct EpisodeRow: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white.opacity(0.22), lineWidth: 3)
-                            .padding(3)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(pct) / 100)
-                            .stroke(AngularGradient(colors: [.red, .orange], center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .padding(3)
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 20, height: 20)
-                    .padding(5)
-                }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.subheadline).bold()
-                    .foregroundStyle(Color(UIColor.label))
-                    .lineLimit(2)
                 if let t = episode.RunTimeTicks, t > 0 {
                     Text(formatDuration(t))
-                        .font(.caption)
-                        .foregroundColor(Color(UIColor.label).opacity(0.62))
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(5)
                 }
+            }
+            .overlay(alignment: .bottomLeading) {
+                // 观看进度改百分比徽章（他 2026-11-30 在 4 方案中选 1）：
+                // 图左下角「已看45%」，与右下角时长徽章同款式
+                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    Text("已看\(Int(pct.rounded()))%")
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(5)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.caption).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(2)
                 if let ov = episode.Overview, !ov.isEmpty {
                     Text(ov)
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .foregroundColor(Color(UIColor.label).opacity(0.62))
-                        .lineSpacing(2)
+                        .lineSpacing(1)
                         .lineLimit(2)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 148, height: 54, alignment: .topLeading)
         }
         .contentShape(Rectangle())
         .task(id: episode.Id) {
@@ -2057,7 +2066,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.41")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.42")
                     }
                     .glassCard(cornerRadius: 14)
 
