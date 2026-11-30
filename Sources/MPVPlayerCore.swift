@@ -247,7 +247,7 @@ public final class MPVPlayer {
         guard let vc = layer?.viewController else { return .zero }
         let w = vc.getInt("video-params/w")
         let h = vc.getInt("video-params/h")
-        if w > 0, h > 0 { return CGSize(width: w, height: h) }
+        if w > 0, h > 0 { return CGSize(width: CGFloat(w), height: CGFloat(h)) }
         return CGSize(width: vc.getDouble("width"), height: vc.getDouble("height"))
     }
 
@@ -309,7 +309,7 @@ protocol MPVEngineDelegate: AnyObject {
 
 // MARK: - mpv view controller (blueprint: MPVKit Demo-iOS Metal path)
 
-final class MPVPlayerViewController: UIViewController {
+public final class MPVPlayerViewController: UIViewController {
     var metalLayer = MPVMetalLayer()
     private var mpv: OpaquePointer!
     private lazy var eventQueue = DispatchQueue(label: "mpv.engine.events", qos: .userInitiated)
@@ -701,7 +701,12 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     public private(set) var state: MPVPlayerState = .initialized {
         didSet {
             if state != oldValue {
-                coordinator?.onStateChanged?(self, state)
+                // State only ever changes on the main queue (engine
+                // events are dispatched there; transport calls come
+                // from the UI), so this stays synchronous.
+                MainActor.assumeIsolated {
+                    coordinator?.onStateChanged?(self, state)
+                }
             }
         }
     }
@@ -730,6 +735,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         viewController.playStartTime = options.startPlayTime
     }
 
+    @MainActor
     public func set(url: URL, options: MPVOptions) {
         self.url = url
         self.options = options
@@ -839,8 +845,15 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             recomputeState()
         case "time-pos", "duration":
             accumulateCacheBytes()
-            coordinator?.onPlay?(viewController.getDouble("time-pos"),
-                                  viewController.getDouble("duration"))
+            // Delegate callbacks arrive on the main queue (the view
+            // controller dispatches them there), so this stays
+            // synchronous; the method itself is a nonisolated
+            // protocol witness and cannot be @MainActor.
+            let pos = viewController.getDouble("time-pos")
+            let dur = viewController.getDouble("duration")
+            MainActor.assumeIsolated {
+                coordinator?.onPlay?(pos, dur)
+            }
         case "track-list":
             if fileLoaded {
                 refreshTracks()
@@ -872,7 +885,13 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         let subs = cachedTracks.filter { $0.mediaType == .subtitle }
         let sid = viewController.getInt("sid")
         let selected = subs.first { $0.trackID == Int32(sid) }
-        coordinator?.subtitleModel.updateInfos(subs, selectedID: selected?.subtitleID)
+        // Callers run on the main queue (delegate dispatch), so
+        // this stays synchronous; marking this method @MainActor
+        // would cascade isolation errors into its nonisolated
+        // delegate-method callers.
+        MainActor.assumeIsolated {
+            coordinator?.subtitleModel.updateInfos(subs, selectedID: selected?.subtitleID)
+        }
     }
 
     // MARK: Network byte counter (cache-speed integration)
@@ -922,6 +941,7 @@ extension MPVPlayerView: UIViewControllerRepresentable {
         coordinator.resetPlayer()
     }
 
+    @MainActor
     public func onStateChanged(_ handler: @escaping (MPVPlayerLayer, MPVPlayerState) -> Void) -> Self {
         coordinator.onStateChanged = handler
         return self
