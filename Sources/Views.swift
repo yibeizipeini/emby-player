@@ -338,7 +338,7 @@ struct HomeView: View {
             WideRow(title: "继续观看", items: resume, onPlay: { homePlayItem = $0 }) { homePath.append($0) }
         }
         ForEach(libraryRows, id: \.view.Id) { row in
-            PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name) {
+            PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name, onSelect: { homePath.append($0) }) {
                 try await client.fetchLatestInLibrary(parentId: row.view.Id, limit: 60)
             }
         }
@@ -678,13 +678,13 @@ struct WideCard: View {
             Text(item.SeriesName ?? item.Name)
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
-                .lineLimit(1)
+                .lineLimit(fillsWidth ? 2 : 1)
                 .frame(maxWidth: fillsWidth ? .infinity : 240,
                        alignment: .leading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.6))
-                .lineLimit(1)
+                .lineLimit(fillsWidth ? 2 : 1)
                 .frame(maxWidth: fillsWidth ? .infinity : 240,
                        alignment: .leading)
         }
@@ -766,6 +766,9 @@ struct PosterRow: View {
     let title: String
     let items: [EmbyItem]
     let gridTitle: String
+    // 点卡走点按手势 + 状态驱动导航（与 WideRow 同款）：NavigationLink
+    // 在滚动容器里多次实测点不动（v2.42 起的老毛病），不再用链接
+    var onSelect: ((EmbyItem) -> Void)? = nil
     let loader: () async throws -> [EmbyItem]
 
     var body: some View {
@@ -776,7 +779,7 @@ struct PosterRow: View {
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
                 NavigationLink {
-                    PosterGridView(title: gridTitle, loader: loader)
+                    PosterGridView(title: gridTitle, loader: loader, onSelect: onSelect)
                 } label: {
                     Text("查看全部")
                         .font(.subheadline)
@@ -787,10 +790,9 @@ struct PosterRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(items) { item in
-                        NavigationLink(value: item) {
-                            PosterCell(item: item)
-                        }
-                        .buttonStyle(.plain)
+                        PosterCell(item: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect?(item) }
                     }
                 }
                 .padding(.horizontal)
@@ -802,6 +804,7 @@ struct PosterRow: View {
 struct PosterGridView: View {
     let title: String
     let loader: () async throws -> [EmbyItem]
+    var onSelect: ((EmbyItem) -> Void)? = nil
     @State private var items: [EmbyItem] = []
     @State private var errorText = ""
 
@@ -816,10 +819,9 @@ struct PosterGridView: View {
                 }
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
-                        NavigationLink(value: item) {
-                            PosterCell(item: item)
-                        }
-                        .buttonStyle(.plain)
+                        PosterCell(item: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect?(item) }
                     }
                 }
                 .padding()
@@ -2629,7 +2631,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.57")
+                        Text("版本 2.58")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

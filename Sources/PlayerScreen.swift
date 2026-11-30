@@ -869,7 +869,7 @@ struct PlayerScreen: View {
 
     private var subtitleSettingsPanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottomTrailing) {
+            ZStack(alignment: .trailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitleSettings() }
@@ -966,12 +966,10 @@ struct PlayerScreen: View {
                     .padding(.bottom, 12)
                     }
                 }
-                .frame(maxHeight: geo.size.height * 0.88 - 64)
                 .frame(width: min(geo.size.width - 32, 400))
+                .frame(height: geo.size.height)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
             }
         }
     }
@@ -1267,7 +1265,7 @@ struct PlayerScreen: View {
 
     private var episodePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottomTrailing) {
+            ZStack(alignment: .trailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeEpisodePanel() }
@@ -1339,15 +1337,13 @@ struct PlayerScreen: View {
                             }
                             .padding(.bottom, 18)
                         }
-                        .frame(maxHeight: geo.size.height * 0.88 - 64)
-                    }
+                            }
                 }
                 .frame(width: min(geo.size.width - 32, 400))
+                .frame(height: geo.size.height)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
             }
         }
     }
