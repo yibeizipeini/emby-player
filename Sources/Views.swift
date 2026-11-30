@@ -186,6 +186,9 @@ struct HomeView: View {
     // 时 item: 那套在他机上点了没反应（v2.43 轮播与继续观看实测），
     // 改成往路径里 append，与海报行的值式链接共用一个目的地
     @State private var homePath: [EmbyItem] = []
+    // 「继续观看」查看全部页卡上的 ▶ 直达播放（他 2026-12-01 选的
+    // 优化 3）：点按钮不进详情、直接拉起播放器续播
+    @State private var homePlayItem: EmbyItem?
     @State private var errorText = ""
 
     // 轮播自动播放任务（2026-11-30 优化时间逻辑，取代原来雷打不动
@@ -215,6 +218,9 @@ struct HomeView: View {
             }
 
             .toolbar(.hidden, for: .navigationBar)
+            .fullScreenCover(item: $homePlayItem) { p in
+                PlayerScreen(item: p)
+            }
             .onAppear { restartHeroAutoplay() }
             .onDisappear { heroTimerTask?.cancel() }
             .onChange(of: heroIndex) { restartHeroAutoplay() }
@@ -329,7 +335,7 @@ struct HomeView: View {
     @ViewBuilder
     private var rows: some View {
         if !resume.isEmpty {
-            WideRow(title: "继续观看", items: resume) { homePath.append($0) }
+            WideRow(title: "继续观看", items: resume, onPlay: { homePlayItem = $0 }) { homePath.append($0) }
         }
         ForEach(libraryRows, id: \.view.Id) { row in
             PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name) {
@@ -564,6 +570,7 @@ struct HeroCell: View {
 struct WideRow: View {
     let title: String
     let items: [EmbyItem]
+    var onPlay: ((EmbyItem) -> Void)? = nil
     var onSelect: ((EmbyItem) -> Void)? = nil
 
     var body: some View {
@@ -577,7 +584,7 @@ struct WideRow: View {
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
                 NavigationLink {
-                    WideGridView(title: title, items: items, onSelect: onSelect)
+                    WideGridView(title: title, items: items, onSelect: onSelect, onPlay: onPlay)
                 } label: {
                     Text("查看全部")
                         .font(.subheadline)
@@ -609,6 +616,8 @@ struct WideCard: View {
     let item: EmbyItem
     // 全部页里宽度撑满（16:9 按可用宽度算高）；行内保持 240×135
     var fillsWidth: Bool = false
+    // 全部页卡上的 ▶ 直达续播（行内不用）
+    var onPlay: ((EmbyItem) -> Void)? = nil
     // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
     // TMDB 没有才退回服务器图
     @State private var tmdbImage: URL?
@@ -616,16 +625,40 @@ struct WideCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottomLeading) {
+                Color(UIColor.label).opacity(0.10)
+                // 图走图片磁盘缓存（他 2026-12-01 选的优化 1）：进页
+                // 秒出，不再每次重新下载
                 if let url = tmdbImage ?? client.backdropURL(item, maxWidth: 640) {
-                    AsyncImage(url: url) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFill()
-                        } else {
-                            Color(UIColor.label).opacity(0.10)
-                        }
+                    CachedImageView(url: url)
+                }
+                // 全部页卡上加料（优化 3）：左下「还剩 X 分钟」徽章、
+                // 右下 ▶ 直达续播；行内小卡不加、保持原样
+                if fillsWidth, let remainText {
+                    Text(remainText)
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(.leading, 8)
+                        .padding(.bottom, 10)
+                }
+                if fillsWidth, let onPlay {
+                    Button {
+                        onPlay(item)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                            .contentShape(Circle())
                     }
-                } else {
-                    Color(UIColor.label).opacity(0.10)
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 10)
                 }
                 if let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     GeometryReader { geo in
@@ -664,6 +697,12 @@ struct WideCard: View {
         }
     }
 
+    private var remainText: String? {
+        guard let total = item.RunTimeTicks, total > 0, item.resumeTicks > 0 else { return nil }
+        let remain = max(1, Int((total - item.resumeTicks) / 10_000_000 / 60))
+        return "还剩 \(remain) 分钟"
+    }
+
     private var subtitle: String {
         var parts: [String] = []
         if item.type == "Episode" {
@@ -692,14 +731,19 @@ struct WideGridView: View {
     let title: String
     let items: [EmbyItem]
     var onSelect: ((EmbyItem) -> Void)? = nil
+    var onPlay: ((EmbyItem) -> Void)? = nil
+
+    // 双列（他 2026-12-01 选的优化 2）：一排两张、一屏看更多
+    private let columns = [GridItem(.flexible(), spacing: 14),
+                           GridItem(.flexible(), spacing: 14)]
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                     ForEach(items) { item in
-                        WideCard(item: item, fillsWidth: true)
+                        WideCard(item: item, fillsWidth: true, onPlay: onPlay)
                             .contentShape(Rectangle())
                             .onTapGesture { onSelect?(item) }
                     }
@@ -2569,7 +2613,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.53")
+                        Text("版本 2.54")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

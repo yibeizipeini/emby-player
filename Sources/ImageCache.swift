@@ -94,6 +94,7 @@ struct CachedImageView: View {
                 Color.clear
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: url) {
             if let hit = ImageCacheStore.shared.cachedImage(for: url) {
                 image = hit

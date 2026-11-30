@@ -800,7 +800,7 @@ struct PlayerScreen: View {
                         .padding(.bottom, 6)
                     }
                 }
-                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(width: min(max(geo.size.width * 0.31, 280), 380))
                 .frame(maxHeight: .infinity)
                 .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
@@ -907,7 +907,7 @@ struct PlayerScreen: View {
                     .padding(.bottom, 12)
                     }
                 }
-                .frame(width: min(max(geo.size.width * 0.36, 280), 420))
+                .frame(width: min(max(geo.size.width * 0.31, 280), 380))
                 .frame(maxHeight: .infinity)
                 .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: -8, y: 0)
