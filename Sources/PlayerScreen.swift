@@ -1263,8 +1263,8 @@ struct PlayerScreen: View {
                             }
                             .padding(.bottom, 18)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: min(geo.size.width - 32, 620))
                 .frame(maxHeight: geo.size.height * 0.82)
