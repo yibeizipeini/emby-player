@@ -419,6 +419,18 @@ public final class MPVPlayerViewController: UIViewController {
         checkError(mpv_set_option_string(mpv, "subs-match-os-language", "yes"))
         checkError(mpv_set_option_string(mpv, "subs-fallback", "yes"))
         checkError(mpv_set_option_string(mpv, "sub-auto", "fuzzy"))
+        // Generous demuxer cache both ways: switching subtitle tracks
+        // makes the demuxer re-read around the play position, and with
+        // the default cache that stalled playback into
+        // paused-for-cache for ~4s twice in his 2026-12-01 log
+        // (00:17:48 and 00:25:20). Keeping the already-played range
+        // cached lets a track switch resolve locally. The size is the
+        // Settings page's 播放缓存 value (playback_cache_mb, default
+        // 200, added at his request on 2026-12-01); back cache is half.
+        let cacheMB = (UserDefaults.standard.object(forKey: "playback_cache_mb") as? Int) ?? 200
+        checkError(mpv_set_option_string(mpv, "cache", "yes"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "\(cacheMB)MiB"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-back-bytes", "\(max(50, cacheMB / 2))MiB"))
 
         checkError(mpv_initialize(mpv))
 
@@ -515,12 +527,19 @@ public final class MPVPlayerViewController: UIViewController {
         setPropertyString("sub-shadow-color", Self.assColor(shadowHex, opacity: shadowOpacity))
     }
 
-    /// "#RRGGBB" + opacity -> mpv/ASS "#RRGGBBAA" (AA is transparency:
-    /// 00 = opaque, FF = fully transparent).
+    /// "#RRGGBB" + opacity -> mpv's "#AARRGGBB" (alpha FIRST, FF =
+    /// opaque — mpv's documented colour format; its default
+    /// sub-color is "#FFFFFFFF"). The first mpv builds appended the
+    /// byte ASS-style instead ("#RRGGBBAA", transparency semantics),
+    /// which mpv parses as AARRGGBB: white "#FFFFFF00" became
+    /// AA=FF RR=FF GG=FF BB=00 — pure yellow — and black borders
+    /// became fully transparent. That is why the panel's colours
+    /// never showed and subtitles stayed yellow whatever he picked
+    /// (his reports on 2026-11-30 and 2026-12-01).
     private static func assColor(_ hex: String, opacity: Double) -> String {
         let rgb = rgbColor(hex)
-        let alpha = Int(((1.0 - min(max(opacity, 0), 1)) * 255).rounded())
-        return String(format: "%@%02X", rgb, alpha)
+        let alpha = Int((min(max(opacity, 0), 1) * 255).rounded())
+        return String(format: "#%02X%@", alpha, String(rgb.dropFirst()))
     }
 
     private static func rgbColor(_ hex: String) -> String {

@@ -204,24 +204,45 @@ struct HomeView: View {
     private var homeScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if !errorText.isEmpty {
-                    Text(errorText)
-                        .foregroundColor(.red)
-                        .font(.footnote)
-                        .padding(.horizontal)
-                }
                 if !heroItems.isEmpty {
                     hero
                 } else if heroLoading {
                     heroPlaceholder
                 }
-                rows
+                // 真·空状态才出提示（居中灰字，不再是压在轮播上方的
+                // 红字条——2026-12-01 他截图吐槽难看且误报：内容明明
+                // 加载出来了还挂着「加载失败」）
+                if !errorText.isEmpty {
+                    emptyState
+                } else {
+                    rows
+                }
             }
             .padding(.bottom, 10)
         }
         .coordinateSpace(name: "homeScrollSpace")
         .task { await load() }
-        .refreshable { await load() }
+        // 下拉刷新已取消（2026-12-01 他定的）：首页不再挂
+        // refreshable；加载失败改走空状态里的「重新加载」按钮
+    }
+
+    // 首页空状态：整页什么都没加载出来时才显示，居中灰色提示
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 30))
+                .foregroundColor(.secondary)
+            Text(errorText)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            Button("重新加载") { Task { await load() } }
+                .font(.subheadline.weight(.medium))
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 90)
+        .padding(.horizontal, 32)
     }
 
     // 备图期间的轮播占位：等高 560、只放一个转圈，不让下面的行
@@ -295,8 +316,10 @@ struct HomeView: View {
         }
         libraryRows = rows
         await heroTask.value
-        if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty {
-            errorText = "加载失败或媒体库为空，下拉重试"
+        // 轮播出了图也算加载成功（随机接口比列表接口晚通时，旧判
+        // 定会误报「加载失败」把红字挂在轮播上方，2026-12-01 实拍）
+        if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
+            errorText = "加载失败或媒体库为空"
         } else {
             errorText = ""
         }
@@ -1002,7 +1025,7 @@ struct DetailView: View {
                     }
                     if !restLine.isEmpty {
                         Text(restLine)
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundColor(Color(UIColor.label).opacity(0.65))
                             .multilineTextAlignment(.center)
                     }
@@ -2366,6 +2389,10 @@ struct AccountEditView: View {
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
+    // 播放缓存上限（MB）：MPVPlayerCore 进播放器时读它设
+    // demuxer-max-bytes（后向缓存取一半）；他 2026-12-01 要求
+    // 设置页能调，就是为了切字幕语言时少卡顿
+    @AppStorage("playback_cache_mb") private var playbackCacheMB = 200
     @State private var logFileURL: URL?
     @State private var cacheSizeText: String = "计算中"
     @State private var cacheCleared = false
@@ -2387,6 +2414,34 @@ struct SettingsView: View {
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
+                        Divider().padding(.leading, 56)
+                        Menu {
+                            ForEach([100, 200, 300, 500], id: \.self) { mb in
+                                Button {
+                                    playbackCacheMB = mb
+                                } label: {
+                                    if playbackCacheMB == mb {
+                                        Label("\(mb) MB", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(mb) MB")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIcon("play.circle", .blue)
+                                Text("播放缓存")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                Text("\(playbackCacheMB) MB")
+                                    .foregroundColor(.secondary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
                         Divider().padding(.leading, 56)
                         Button {
                             clearCache()
@@ -2436,25 +2491,25 @@ struct SettingsView: View {
                     }
                     .glassCard(cornerRadius: 14)
 
-                    Text("版本 2.47")
-                        .font(.caption)
-                        .foregroundColor(Color(UIColor.label).opacity(0.45))
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 2)
-
-                    VStack(spacing: 8) {
+                    // 页脚三件套（版本号 / TMDB Logo / 声明）统一节奏：
+                    // 同一个灰度、等距 10、声明限宽让两行长度接近，
+                    // 看着更和谐（2026-12-01 他连着提的）
+                    VStack(spacing: 10) {
+                        Text("版本 2.48")
+                            .font(.caption)
+                            .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
                             .resizable()
                             .scaledToFit()
-                            .frame(height: 46)
+                            .frame(height: 28)
                         Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-                            .font(.caption2)
+                            .font(.footnote)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                             .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 32)
-                    .padding(.top, 10)
+                    .padding(.top, 6)
 
                 }
                 .padding()

@@ -1862,7 +1862,9 @@ struct SubtitleTextStyle: ViewModifier {
 /// Colour well with a liquid-glass rim (his call: the subtitle
 /// panel's colour discs get glass borders, not the native picker's
 /// plain ring). The colour disc sits inside a slightly larger glass
-/// circle; tapping opens the system colour picker in a sheet.
+/// circle; tapping opens a compact preset palette — NOT the full
+/// system colour panel (网格/光谱/滑块 that he called to cancel on
+/// 2026-12-01, option 1: preset swatches instead).
 struct GlassColorWell: View {
     var color: Binding<Color>
     var supportsOpacity: Bool = false
@@ -1885,49 +1887,61 @@ struct GlassColorWell: View {
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showPicker) {
-            SystemColorPicker(color: color, supportsOpacity: supportsOpacity) {
-                showPicker = false
-            }
-            .presentationDetents([.medium])
+            PresetColorPalette(color: color) { showPicker = false }
+                .presentationDetents([.height(240)])
         }
     }
 }
 
-/// Thin sheet wrapper around UIColorPickerViewController so the
-/// glass well can open the full system picker (grid / spectrum /
-/// sliders) and stream the choice back into the binding.
-struct SystemColorPicker: UIViewControllerRepresentable {
+/// Preset swatch palette for the three subtitle colours: twelve
+/// common colours in a 6x2 grid, tap to apply and close. Picking a
+/// colour preserves the current alpha — opacity stays owned by the
+/// panel's sliders, exactly as before.
+struct PresetColorPalette: View {
     var color: Binding<Color>
-    var supportsOpacity: Bool
-    var onFinish: () -> Void
+    var onPick: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+    private let presets: [String] = [
+        "#FFFFFF", "#FFD60A", "#FF9F0A", "#FF453A", "#FF6482", "#BF5AF2",
+        "#0A84FF", "#64D2FF", "#32D74B", "#98989F", "#636366", "#000000",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("选择颜色")
+                .font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 14) {
+                ForEach(presets, id: \.self) { hex in
+                    Button {
+                        apply(hex)
+                    } label: {
+                        Circle()
+                            .fill(Color(hexString: hex))
+                            .frame(width: 40, height: 40)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("透明度用字幕设置里的滑块调，选颜色不会改动它")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    func makeUIViewController(context: Context) -> UIColorPickerViewController {
-        let vc = UIColorPickerViewController()
-        vc.supportsAlpha = supportsOpacity
-        vc.selectedColor = UIColor(color.wrappedValue)
-        vc.delegate = context.coordinator
-        return vc
-    }
-
-    func updateUIViewController(_ vc: UIColorPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
-        let parent: SystemColorPicker
-        init(parent: SystemColorPicker) { self.parent = parent }
-
-        func colorPickerViewController(_ vc: UIColorPickerViewController,
-                                       didSelect color: UIColor,
-                                       continuously: Bool) {
-            parent.color.wrappedValue = Color(uiColor: color)
+    private func apply(_ hex: String) {
+        // Keep the current alpha so the separate opacity sliders
+        // remain the single source of truth for transparency.
+        var alpha: CGFloat = 1
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        if UIColor(color.wrappedValue).getRed(&r, green: &g, blue: &b, alpha: &alpha) {
+            // alpha read; colour itself is replaced below
         }
-
-        func colorPickerViewControllerDidFinish(_ vc: UIColorPickerViewController) {
-            parent.onFinish()
-        }
+        let base = UIColor(Color(hexString: hex))
+        color.wrappedValue = Color(uiColor: base.withAlphaComponent(alpha))
+        onPick()
     }
 }
 
