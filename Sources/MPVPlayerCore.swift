@@ -489,9 +489,11 @@ public final class MPVPlayerViewController: UIViewController {
         let opacity = (d.object(forKey: "sub_opacity") as? Double) ?? 1.0
         let outline = (d.object(forKey: "sub_outline") as? Bool) ?? true
         let outlineHex = (d.object(forKey: "sub_outline_color") as? String) ?? "#000000"
+        let outlineOpacity = (d.object(forKey: "sub_outline_opacity") as? Double) ?? 1.0
         let shadow = (d.object(forKey: "sub_shadow") as? Bool) ?? true
         let shadowHex = (d.object(forKey: "sub_shadow_color") as? String) ?? "#000000"
-        let key = "\(fontSize)|\(bold)|\(colorHex)|\(opacity)|\(outline)|\(outlineHex)|\(shadow)|\(shadowHex)"
+        let shadowOpacity = (d.object(forKey: "sub_shadow_opacity") as? Double) ?? 1.0
+        let key = "\(fontSize)|\(bold)|\(colorHex)|\(opacity)|\(outline)|\(outlineHex)|\(outlineOpacity)|\(shadow)|\(shadowHex)|\(shadowOpacity)"
         guard key != lastSubtitleStyleKey else { return }
         lastSubtitleStyleKey = key
 
@@ -500,11 +502,17 @@ public final class MPVPlayerViewController: UIViewController {
         // "standard", so scale by ~3.
         setPropertyDouble("sub-font-size", fontSize * 3.0)
         setPropertyFlag("sub-bold", bold)
+        // Without this, ASS tracks keep the style baked into the file
+        // (mpv's default override mode is "scale"): the file's own
+        // primary colour (often yellow in fansub styles) wins and the
+        // panel's colour/size/bold never show. "force" makes the
+        // --sub-* values above govern ASS subtitles too.
+        setPropertyString("sub-ass-override", "force")
         setPropertyString("sub-color", Self.assColor(colorHex, opacity: opacity))
         setPropertyDouble("sub-border-size", outline ? 2.5 : 0)
-        setPropertyString("sub-border-color", Self.rgbColor(outlineHex))
+        setPropertyString("sub-border-color", Self.assColor(outlineHex, opacity: outlineOpacity))
         setPropertyDouble("sub-shadow-offset", shadow ? 2.0 : 0)
-        setPropertyString("sub-shadow-color", Self.rgbColor(shadowHex))
+        setPropertyString("sub-shadow-color", Self.assColor(shadowHex, opacity: shadowOpacity))
     }
 
     /// "#RRGGBB" + opacity -> mpv/ASS "#RRGGBBAA" (AA is transparency:

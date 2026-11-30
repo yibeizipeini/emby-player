@@ -79,8 +79,10 @@ struct PlayerScreen: View {
     @AppStorage("sub_opacity") private var subOpacity: Double = 1.0
     @AppStorage("sub_outline") private var subOutline: Bool = true
     @AppStorage("sub_outline_color") private var subOutlineColor: String = "#000000"
+    @AppStorage("sub_outline_opacity") private var subOutlineOpacity: Double = 1.0
     @AppStorage("sub_shadow") private var subShadow: Bool = true
     @AppStorage("sub_shadow_color") private var subShadowColor: String = "#000000"
+    @AppStorage("sub_shadow_opacity") private var subShadowOpacity: Double = 1.0
     @State private var resolutionLabel: String = ""
     @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = true
     @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = true
@@ -851,9 +853,9 @@ struct PlayerScreen: View {
                                 .foregroundColor(Color(hexString: subColor).opacity(subOpacity))
                                 .modifier(SubtitleTextStyle(
                                     outlineOn: subOutline,
-                                    outlineColor: Color(hexString: subOutlineColor),
+                                    outlineColor: Color(hexString: subOutlineColor).opacity(subOutlineOpacity),
                                     shadowOn: subShadow,
-                                    shadowColor: Color(hexString: subShadowColor)))
+                                    shadowColor: Color(hexString: subShadowColor).opacity(subShadowOpacity)))
                                 .lineLimit(1)
                                 .padding(.horizontal, 8)
                         }
@@ -877,15 +879,13 @@ struct PlayerScreen: View {
                         }
                         settingsDivider
                         settingsRow("颜色") {
-                            ColorPicker("", selection: subTextColorBinding, supportsOpacity: true)
-                                .labelsHidden()
+                            GlassColorWell(color: subTextColorBinding, supportsOpacity: true)
                         }
                         settingsDivider
                         settingsRow("描边") {
                             HStack(spacing: 10) {
                                 if subOutline {
-                                    ColorPicker("", selection: colorBinding($subOutlineColor), supportsOpacity: false)
-                                        .labelsHidden()
+                                    GlassColorWell(color: colorOpacityBinding($subOutlineColor, $subOutlineOpacity), supportsOpacity: true)
                                 }
                                 Toggle("", isOn: $subOutline)
                                     .labelsHidden()
@@ -895,8 +895,7 @@ struct PlayerScreen: View {
                         settingsRow("阴影") {
                             HStack(spacing: 10) {
                                 if subShadow {
-                                    ColorPicker("", selection: colorBinding($subShadowColor), supportsOpacity: false)
-                                        .labelsHidden()
+                                    GlassColorWell(color: colorOpacityBinding($subShadowColor, $subShadowOpacity), supportsOpacity: true)
                                 }
                                 Toggle("", isOn: $subShadow)
                                     .labelsHidden()
@@ -956,6 +955,26 @@ struct PlayerScreen: View {
         Binding(
             get: { Color(hexString: hex.wrappedValue) },
             set: { hex.wrappedValue = $0.hexString() }
+        )
+    }
+
+    /// Hex + separate opacity key behind one Color binding, so the
+    /// outline / shadow wells get the picker's opacity slider too
+    /// (same arrangement as the text colour's subTextColorBinding).
+    private func colorOpacityBinding(_ hex: Binding<String>, _ opacity: Binding<Double>) -> Binding<Color> {
+        Binding(
+            get: { Color(hexString: hex.wrappedValue).opacity(opacity.wrappedValue) },
+            set: { newColor in
+                let ui = UIColor(newColor)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    hex.wrappedValue = String(format: "#%02X%02X%02X",
+                                              Int((r * 255).rounded()),
+                                              Int((g * 255).rounded()),
+                                              Int((b * 255).rounded()))
+                    opacity.wrappedValue = min(1.0, max(0.0, Double(a)))
+                }
+            }
         )
     }
 
@@ -1837,6 +1856,78 @@ struct SubtitleTextStyle: ViewModifier {
             .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: outlineOn ? -1.3 : 0, y: 0)
             .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? 1.3 : 0)
             .shadow(color: outlineOn ? outlineColor : .clear, radius: 0, x: 0, y: outlineOn ? -1.3 : 0)
+    }
+}
+
+/// Colour well with a liquid-glass rim (his call: the subtitle
+/// panel's colour discs get glass borders, not the native picker's
+/// plain ring). The colour disc sits inside a slightly larger glass
+/// circle; tapping opens the system colour picker in a sheet.
+struct GlassColorWell: View {
+    var color: Binding<Color>
+    var supportsOpacity: Bool = false
+    @State private var showPicker = false
+
+    var body: some View {
+        Button {
+            showPicker = true
+        } label: {
+            ZStack {
+                Circle()
+                    .frame(width: 27, height: 27)
+                    .glassEffect(.clear, in: Circle())
+                Circle()
+                    .fill(color.wrappedValue)
+                    .frame(width: 21, height: 21)
+            }
+            .frame(width: 27, height: 27)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showPicker) {
+            SystemColorPicker(color: color, supportsOpacity: supportsOpacity) {
+                showPicker = false
+            }
+            .presentationDetents([.medium])
+        }
+    }
+}
+
+/// Thin sheet wrapper around UIColorPickerViewController so the
+/// glass well can open the full system picker (grid / spectrum /
+/// sliders) and stream the choice back into the binding.
+struct SystemColorPicker: UIViewControllerRepresentable {
+    var color: Binding<Color>
+    var supportsOpacity: Bool
+    var onFinish: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let vc = UIColorPickerViewController()
+        vc.supportsAlpha = supportsOpacity
+        vc.selectedColor = UIColor(color.wrappedValue)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ vc: UIColorPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        let parent: SystemColorPicker
+        init(parent: SystemColorPicker) { self.parent = parent }
+
+        func colorPickerViewController(_ vc: UIColorPickerViewController,
+                                       didSelectColor color: UIColor,
+                                       continuously: Bool) {
+            parent.color.wrappedValue = Color(uiColor: color)
+        }
+
+        func colorPickerViewControllerDidFinish(_ vc: UIColorPickerViewController) {
+            parent.onFinish()
+        }
     }
 }
 

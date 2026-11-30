@@ -491,15 +491,13 @@ struct WideCard: View {
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
                 .lineLimit(1)
-                .frame(width: fillsWidth ? nil : 240,
-                       maxWidth: fillsWidth ? .infinity : nil,
+                .frame(maxWidth: fillsWidth ? .infinity : 240,
                        alignment: .leading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.6))
                 .lineLimit(1)
-                .frame(width: fillsWidth ? nil : 240,
-                       maxWidth: fillsWidth ? .infinity : nil,
+                .frame(maxWidth: fillsWidth ? .infinity : 240,
                        alignment: .leading)
         }
         .task(id: item.Id) {
@@ -2304,7 +2302,7 @@ struct SettingsView: View {
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
-                        Divider().padding(.leading, 58)
+                        Divider().padding(.leading, 56)
                         Button {
                             clearCache()
                         } label: {
@@ -2325,7 +2323,7 @@ struct SettingsView: View {
                         if let url = logFileURL {
                             ShareLink(item: url) {
                                 HStack(spacing: 12) {
-                                    settingsIcon("doc.text", .gray)
+                                    settingsIcon("doc.text", .blue)
                                     Text("导出播放日志")
                                         .foregroundStyle(Color(UIColor.label))
                                     Spacer()
@@ -2335,7 +2333,7 @@ struct SettingsView: View {
                                 .padding(14)
                             }
                             .buttonStyle(.plain)
-                            Divider().padding(.leading, 58)
+                            Divider().padding(.leading, 56)
                         }
                         Button {
                             PLog.clear()
@@ -2353,11 +2351,25 @@ struct SettingsView: View {
                     }
                     .glassCard(cornerRadius: 14)
 
-                    sectionHeader("关于")
-                    VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.47")
+                    Text("版本 2.47")
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 2)
+
+                    VStack(spacing: 8) {
+                        Image("TMDBLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 46)
+                        Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                            .font(.caption2)
+                            .foregroundColor(Color(UIColor.label).opacity(0.5))
+                            .multilineTextAlignment(.center)
                     }
-                    .glassCard(cornerRadius: 14)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 10)
 
                 }
                 .padding()
