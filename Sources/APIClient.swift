@@ -650,7 +650,10 @@ actor TMDBClient {
     private func tmdbData(for url: URL) async -> Data? {
         let key = url.absoluteString
         if let hit = jsonDataCache[key] { return hit }
-        guard let data = await tmdbData(for: url) else { return nil }
+        // 注意：这里必须是真正的网络请求本体。v2.51 首版把这一行
+        // 也误替换成了 tmdbData 自调用，无限递归直接栈溢出闪退
+        // （一打开 App 备轮播图就崩），2026-12-01 已修复
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
         if jsonDataCache.count > 400 { jsonDataCache.removeAll(keepingCapacity: true) }
         jsonDataCache[key] = data
         return data

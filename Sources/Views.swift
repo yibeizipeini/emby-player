@@ -2434,6 +2434,48 @@ struct AccountEditView: View {
 
 // MARK: - Settings (tab)
 
+/// 播放缓存二级页（他 2026-12-01 定：点设置里的「播放缓存」行
+/// 进这里逐档选、选中打勾；不要系统菜单弹窗、不要行内胶囊）
+struct PlaybackCacheView: View {
+    @AppStorage("playback_cache_mb") private var playbackCacheMB = 200
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array([100, 200, 300, 500].enumerated()), id: \.element) { idx, mb in
+                        Button {
+                            playbackCacheMB = mb
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text("\(mb) MB")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                if playbackCacheMB == mb {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline).bold()
+                                        .foregroundColor(.blue)
+                                }
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if idx < 3 {
+                            Divider().padding(.leading, 14)
+                        }
+                    }
+                }
+                .glassCard(cornerRadius: 14)
+                .padding()
+            }
+        }
+        .navigationTitle("播放缓存")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
@@ -2463,35 +2505,27 @@ struct SettingsView: View {
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
                         Divider().padding(.leading, 56)
-                        // 播放缓存改行内胶囊点选（他 2026-12-01 截图：
-                        // 系统 Menu 在设置页点开是个占大半屏的巨型窗，
-                        // 四个选项根本用不着弹窗）
-                        HStack(spacing: 12) {
-                            settingsIcon("play.circle", .blue)
-                            Text("播放缓存")
-                                .foregroundStyle(Color(UIColor.label))
-                            Spacer()
-                            HStack(spacing: 6) {
-                                ForEach([100, 200, 300, 500], id: \.self) { mb in
-                                    Button {
-                                        playbackCacheMB = mb
-                                    } label: {
-                                        Text("\(mb)")
-                                            .font(.footnote).bold()
-                                            .foregroundColor(playbackCacheMB == mb ? .white : .secondary)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
-                                            .background(playbackCacheMB == mb ? Color.blue : Color(UIColor.secondarySystemFill), in: Capsule())
-                                            .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                        // 播放缓存进二级页选（他 2026-12-01 定：不要
+                        // 系统 Menu 的巨型弹窗、也不要行内胶囊按钮，
+                        // 点行进二级页、页里逐档打勾选）
+                        NavigationLink {
+                            PlaybackCacheView()
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIcon("play.circle", .blue)
+                                Text("播放缓存")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                Text("\(playbackCacheMB) MB")
+                                    .foregroundColor(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2).bold()
+                                    .foregroundColor(.secondary)
                             }
-                            Text("MB")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
+                            .padding(14)
+                            .contentShape(Rectangle())
                         }
-                        .padding(14)
+                        .buttonStyle(.plain)
                         Divider().padding(.leading, 56)
                         Button {
                             clearCache()
@@ -2545,7 +2579,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.51")
+                        Text("版本 2.52")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
