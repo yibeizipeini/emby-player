@@ -72,6 +72,7 @@ struct PlayerScreen: View {
     // 0 适应（等比完整）/ 1 填充（等比铺满裁切）/ 2 拉伸（铺满变形），点按钮循环切换
     @AppStorage("video_scale_mode") private var scaleMode = 0
     @State private var showSubtitles = false
+    @State private var showAudio = false
     @State private var showSubtitleSettings = false
     // 字幕设置面板的二级页：nil = 主页；0/1/2 = 字体/描边/阴影颜色页
     // （他 2026-12-01 定的：选颜色不要弹全屏 sheet，就在面板里翻页）
@@ -237,8 +238,8 @@ struct PlayerScreen: View {
             // 面板打开时自动隐藏其余播放控件（他 2026-11-30 圈图指出：
             // 选集面板开着时中央按钮、进度条还透出来）
             chrome
-                .opacity(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore ? 1 : 0)
-                .allowsHitTesting(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore)
+                .opacity(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore && !showAudio ? 1 : 0)
+                .allowsHitTesting(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore && !showAudio)
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             if showEpisodes {
                 episodePanel
@@ -251,6 +252,12 @@ struct PlayerScreen: View {
                     .transition(.opacity)
                     .zIndex(10)
                     .onAppear { PLog.add(.tracks, "subtitle panel shown") }
+            }
+            if showAudio {
+                audioPanel
+                    .transition(.opacity)
+                    .zIndex(10)
+                    .onAppear { PLog.add(.tracks, "audio panel shown") }
             }
             if showSubtitleSettings {
                 subtitleSettingsPanel
@@ -277,7 +284,7 @@ struct PlayerScreen: View {
                 PLog.add(.ui, "auto-hide timer cancelled, controls stay visible")
                 return
             }
-            if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore {
+            if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore && !showAudio {
                 PLog.add(.ui, "auto-hide fired, controls hidden")
                 withAnimation { showControls = false }
             }
@@ -543,7 +550,7 @@ struct PlayerScreen: View {
 
     private var morePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .bottomTrailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeMore() }
@@ -586,9 +593,10 @@ struct PlayerScreen: View {
                         showOverview = true
                     }
                 }
-                .frame(width: min(geo.size.width - 32, 620))
+                .frame(width: min(geo.size.width - 32, 400))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.trailing, 16)
                 .padding(.bottom, 12)
             }
         }
@@ -675,28 +683,8 @@ struct PlayerScreen: View {
     }
 
     private var audioMenu: some View {
-        Menu {
-            if audioTracks.isEmpty {
-                Button("无可选音轨") {}
-                    .disabled(true)
-            }
-            ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
-                Button {
-                    coordinator.playerLayer?.player.select(track: track)
-                    // One light refresh for the checkmark; the old double
-                    // reload (0.4s + 1.6s) re-rendered the whole player
-                    // twice after every selection and made the UI stutter.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        reloadTracks()
-                    }
-                } label: {
-                    if track.isEnabled {
-                        Label(track.name, systemImage: "checkmark")
-                    } else {
-                        Text(track.name)
-                    }
-                }
-            }
+        Button {
+            openAudio()
         } label: {
             Image(systemName: "waveform")
                 .font(.callout)
@@ -704,6 +692,7 @@ struct PlayerScreen: View {
                 .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var subtitleMenu: some View {
@@ -726,7 +715,7 @@ struct PlayerScreen: View {
     // the model every time the panel opens.
     private var subtitlePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .bottomTrailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitles() }
@@ -793,10 +782,88 @@ struct PlayerScreen: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: min(geo.size.width - 32, 620))
-                .frame(maxHeight: geo.size.height * 0.82)
+                .frame(width: min(geo.size.width - 32, 400))
+                .frame(maxHeight: geo.size.height * 0.6)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.trailing, 16)
+                .padding(.bottom, 12)
+            }
+        }
+    }
+
+    // 音轨改液态玻璃面板（他 2026-12-01 定的：不再用系统菜单，
+    // 与其它面板同款玻璃、右下角弹出、高度按内容最高 60% 屏）
+    private var audioPanel: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomTrailing) {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeAudio() }
+
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                        Text("音轨")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Text("共 \(audioTracks.count) 条")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.55))
+                        Spacer()
+                        Button {
+                            closeAudio()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(Color.white.opacity(0.14)))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 8)
+
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            if audioTracks.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "speaker.slash")
+                                        .font(.title3)
+                                        .foregroundColor(.white.opacity(0.5))
+                                    Text("无可选音轨")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.6))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 18)
+                            }
+                            ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
+                                subtitleRow(title: track.name, icon: nil, selected: track.isEnabled) {
+                                    coordinator.playerLayer?.player.select(track: track)
+                                    closeAudio()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                        reloadTracks()
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 10)
+                .padding(.bottom, 10)
+                .frame(width: min(geo.size.width - 32, 400))
+                .frame(maxHeight: geo.size.height * 0.6)
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.trailing, 16)
                 .padding(.bottom, 12)
             }
         }
@@ -804,7 +871,7 @@ struct PlayerScreen: View {
 
     private var subtitleSettingsPanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .bottomTrailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitleSettings() }
@@ -902,10 +969,11 @@ struct PlayerScreen: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(width: min(geo.size.width - 32, 620))
-                .frame(maxHeight: geo.size.height * 0.82)
+                .frame(width: min(geo.size.width - 32, 400))
+                .frame(maxHeight: geo.size.height * 0.6)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.trailing, 16)
                 .padding(.bottom, 12)
             }
         }
@@ -1111,6 +1179,17 @@ struct PlayerScreen: View {
         pokeControls()
     }
 
+    private func openAudio() {
+        PLog.add(.tracks, "open audio panel")
+        pokeControls()
+        withAnimation(.easeOut(duration: 0.2)) { showAudio = true }
+    }
+
+    private func closeAudio() {
+        withAnimation(.easeInOut(duration: 0.25)) { showAudio = false }
+        pokeControls()
+    }
+
     private func openSubtitles() {
         PLog.add(.tracks, "open subtitle panel")
         // Re-sync the checkmark from the player model at open time so
@@ -1191,7 +1270,7 @@ struct PlayerScreen: View {
 
     private var episodePanel: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .bottomTrailing) {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeEpisodePanel() }
@@ -1266,11 +1345,12 @@ struct PlayerScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .frame(width: min(geo.size.width - 32, 620))
-                .frame(maxHeight: geo.size.height * 0.82)
+                .frame(width: min(geo.size.width - 32, 400))
+                .frame(maxHeight: geo.size.height * 0.6)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .padding(.trailing, 16)
                 .padding(.bottom, 12)
             }
         }
