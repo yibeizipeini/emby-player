@@ -132,9 +132,9 @@ struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var resume: [EmbyItem] = []
     @State private var latest: [EmbyItem] = []
-    @State private var latestMovies: [EmbyItem] = []
-    @State private var latestSeries: [EmbyItem] = []
-    @State private var topRated: [EmbyItem] = []
+    // 首页分区改用服务器自己的分类（媒体库）名与顺序（他 2026-11-30 要求），
+    // 不再用写死的「最新电影 / 最新剧集 / 热门推荐」
+    @State private var libraryRows: [(view: EmbyItem, items: [EmbyItem])] = []
     @State private var heroIndex = 0
     @State private var errorText = ""
 
@@ -200,24 +200,9 @@ struct HomeView: View {
         if !resume.isEmpty {
             WideRow(title: "继续观看", items: resume)
         }
-        if !latest.isEmpty {
-            PosterRow(title: "最新入库", items: latest, gridTitle: "最新入库") {
-                try await client.fetchLatest(types: "Movie,Series", limit: 60)
-            }
-        }
-        if !latestMovies.isEmpty {
-            PosterRow(title: "最新电影", items: latestMovies, gridTitle: "最新电影") {
-                try await client.fetchLatest(types: "Movie", limit: 60)
-            }
-        }
-        if !latestSeries.isEmpty {
-            PosterRow(title: "最新剧集", items: latestSeries, gridTitle: "最新剧集") {
-                try await client.fetchLatest(types: "Series", limit: 60)
-            }
-        }
-        if !topRated.isEmpty {
-            PosterRow(title: "热门推荐", items: topRated, gridTitle: "热门推荐") {
-                try await client.fetchTopRated(limit: 60)
+        ForEach(libraryRows, id: \.view.Id) { row in
+            PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name) {
+                try await client.fetchLatestInLibrary(parentId: row.view.Id, limit: 60)
             }
         }
     }
@@ -225,10 +210,18 @@ struct HomeView: View {
     private func load() async {
         resume = (try? await client.fetchResume()) ?? []
         latest = (try? await client.fetchLatest(types: "Movie,Series")) ?? []
-        latestMovies = (try? await client.fetchLatest(types: "Movie")) ?? []
-        latestSeries = (try? await client.fetchLatest(types: "Series")) ?? []
-        topRated = (try? await client.fetchTopRated()) ?? []
-        if resume.isEmpty && latest.isEmpty && latestMovies.isEmpty && latestSeries.isEmpty && topRated.isEmpty {
+        // 服务器分类：按服务器里的顺序逐个取最新入库；非影视库（音乐、
+        // 照片、播放列表、收藏、直播等）跳过，取不到内容的库也不出
+        let nonVideo: Set<String> = ["music", "musicvideos", "photos", "playlists",
+                                     "collections", "boxsets", "livetv", "books", "games"]
+        var rows: [(view: EmbyItem, items: [EmbyItem])] = []
+        for v in (try? await client.fetchViews()) ?? [] {
+            if let ct = v.CollectionType, nonVideo.contains(ct) { continue }
+            let items = (try? await client.fetchLatestInLibrary(parentId: v.Id)) ?? []
+            if !items.isEmpty { rows.append((v, items)) }
+        }
+        libraryRows = rows
+        if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty {
             errorText = "加载失败或媒体库为空，下拉重试"
         } else {
             errorText = ""
@@ -781,19 +774,10 @@ struct DetailView: View {
     // MARK: page background (fixed gradient, not poster-derived)
 
     private var detailGradientBackground: some View {
-        // 第一版色差太浅、他 2026-11-30 说「不够效果」：两头都加深，
-        // 顶部带明显的蓝灰、往下再收掉
-        LinearGradient(
-            colors: colorScheme == .light
-                ? [Color(red: 0.55, green: 0.65, blue: 0.90),
-                   Color(red: 0.78, green: 0.84, blue: 0.96),
-                   Color(red: 0.96, green: 0.97, blue: 1.0)]
-                : [Color(red: 0.17, green: 0.20, blue: 0.36),
-                   Color(red: 0.07, green: 0.08, blue: 0.16),
-                   Color.black],
-            startPoint: .top, endPoint: .bottom
-        )
-        .ignoresSafeArea()
+        // 渐变两版他都不满意（太浅看不出、加深也不合意），2026-11-30
+        // 他定：改纯色——浅色纯白、深色纯黑
+        (colorScheme == .light ? Color.white : Color.black)
+            .ignoresSafeArea()
     }
 
     // MARK: poster header (reference layout: poster card, centred
@@ -802,13 +786,26 @@ struct DetailView: View {
     private var posterHeader: some View {
         VStack(spacing: 14) {
             ZStack(alignment: .bottom) {
-                BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
-                LinearGradient(colors: [.clear, .black.opacity(0.45)],
-                               startPoint: .center, endPoint: .bottom)
+                // 封面图底部渐隐进页面背景（他 2026-11-30 看截图说图与背景
+                // 有一道硬边、不美观）：图+压暗层一组套渐隐遮罩，下方约
+                // 三成高度逐渐透明、露出底下的纯色背景，看起来融为一体
+                ZStack {
+                    BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+                    LinearGradient(colors: [.clear, .black.opacity(0.45)],
+                                   startPoint: .center, endPoint: .bottom)
+                }
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0.68),
+                        .init(color: .clear, location: 1.0)
+                    ], startPoint: .top, endPoint: .bottom)
+                )
+                // Logo 抬到渐隐区之上（底边距加大），免得白色字标下半截
+                // 压在已化开的浅色背景上看不清
                 TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 64)
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             if !metaLine.isEmpty {
@@ -1140,14 +1137,17 @@ struct DetailView: View {
                         .lineSpacing(4)
                         .lineLimit(overviewExpanded ? nil : 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if collapsible && !overviewExpanded {
-                        LinearGradient(
-                            colors: [Color(UIColor.systemBackground).opacity(0),
-                                     Color(UIColor.systemBackground)],
-                            startPoint: .top, endPoint: .bottom)
-                            .frame(height: 26)
-                            .allowsHitTesting(false)
-                    }
+                        // 收起时最后一行渐隐：原先是盖一条白色渐变带，页面
+                        // 背景不是纯白时就露出一道白印、末行半隐半现（他
+                        // 2026-11-30 截图指出）。改成给文字本身套渐隐遮罩，
+                        // 字是溶进真实背景的，任何底色都不露馅
+                        .mask(
+                            LinearGradient(stops: [
+                                .init(color: .black,
+                                      location: (overviewExpanded || !collapsible) ? 1.0 : 0.72),
+                                .init(color: .clear, location: 1.0)
+                            ], startPoint: .top, endPoint: .bottom)
+                        )
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -2303,7 +2303,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.39")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.40")
                     }
                     .glassCard(cornerRadius: 14)
 

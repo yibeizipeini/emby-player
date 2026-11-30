@@ -455,6 +455,14 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
+    /// 某个媒体库（服务器分类）里最新入库的影视，供首页按服务器分类名出
+    func fetchLatestInLibrary(parentId: String, limit: Int = 20) async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?ParentId=\(parentId)&Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
     func fetchTopRated(limit: Int = 20) async throws -> [EmbyItem] {
         let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=CommunityRating&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
         let req = makeRequest(path: path)
