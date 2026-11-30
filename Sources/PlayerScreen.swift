@@ -73,6 +73,9 @@ struct PlayerScreen: View {
     @AppStorage("video_scale_mode") private var scaleMode = 0
     @State private var showSubtitles = false
     @State private var showSubtitleSettings = false
+    // 字幕设置面板的二级页：nil = 主页；0/1/2 = 字体/描边/阴影颜色页
+    // （他 2026-12-01 定的：选颜色不要弹全屏 sheet，就在面板里翻页）
+    @State private var subColorTarget: Int? = nil
     @AppStorage("sub_font_size") private var subFontSize: Double = 16
     @AppStorage("sub_bold") private var subBold: Bool = true
     @AppStorage("sub_color") private var subColor: String = "#FFFFFF"
@@ -861,6 +864,9 @@ struct PlayerScreen: View {
                         }
                         .frame(height: 46)
                         .padding(.bottom, 4)
+                        if let target = subColorTarget {
+                            subColorPage(target)
+                        } else {
                         settingsRow("字号") {
                             HStack(spacing: 3) {
                                 subSizeChip(13, "小")
@@ -879,13 +885,13 @@ struct PlayerScreen: View {
                         }
                         settingsDivider
                         settingsRow("颜色") {
-                            GlassColorWell(color: subTextColorBinding, supportsOpacity: true)
+                            GlassColorWell(color: subTextColorBinding) { subColorTarget = 0 }
                         }
                         settingsDivider
                         settingsRow("描边") {
                             HStack(spacing: 10) {
                                 if subOutline {
-                                    GlassColorWell(color: colorOpacityBinding($subOutlineColor, $subOutlineOpacity), supportsOpacity: true)
+                                    GlassColorWell(color: colorOpacityBinding($subOutlineColor, $subOutlineOpacity)) { subColorTarget = 1 }
                                 }
                                 Toggle("", isOn: $subOutline)
                                     .labelsHidden()
@@ -895,11 +901,12 @@ struct PlayerScreen: View {
                         settingsRow("阴影") {
                             HStack(spacing: 10) {
                                 if subShadow {
-                                    GlassColorWell(color: colorOpacityBinding($subShadowColor, $subShadowOpacity), supportsOpacity: true)
+                                    GlassColorWell(color: colorOpacityBinding($subShadowColor, $subShadowOpacity)) { subColorTarget = 2 }
                                 }
                                 Toggle("", isOn: $subShadow)
                                     .labelsHidden()
                             }
+                        }
                         }
                     }
                     .padding(14)
@@ -920,6 +927,81 @@ struct PlayerScreen: View {
         Divider()
             .overlay(Color.white.opacity(0.07))
             .padding(.vertical, 2)
+    }
+
+    // 字幕颜色二级页（面板内翻页，不弹 sheet）：返回键 + 12 色卡
+    // （4 列）+ 透明度滑块；点颜色写回对应 hex 并自动返回主页，
+    // 透明度与颜色分开存（sub_*_color 与 sub_*_opacity），互不干扰
+    private func subColorPage(_ target: Int) -> some View {
+        let titles = ["字体颜色", "描边颜色", "阴影颜色"]
+        let presets = [
+            "#FFFFFF", "#FFD60A", "#FF9F0A", "#FF453A",
+            "#FF6482", "#BF5AF2", "#0A84FF", "#64D2FF",
+            "#32D74B", "#98989F", "#636366", "#000000",
+        ]
+        let currentHex = (target == 0 ? subColor : (target == 1 ? subOutlineColor : subShadowColor)).uppercased()
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Button {
+                    subColorTarget = nil
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("返回")
+                            .font(.subheadline)
+                    }
+                    .foregroundColor(.white)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text(titles[target])
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
+                ForEach(presets, id: \.self) { hex in
+                    Button {
+                        setSubColorHex(target, hex)
+                        subColorTarget = nil
+                    } label: {
+                        Circle()
+                            .fill(Color(hexString: hex))
+                            .frame(width: 40, height: 40)
+                            .overlay(Circle().strokeBorder(
+                                Color.white.opacity(currentHex == hex ? 0.95 : 0.18),
+                                lineWidth: currentHex == hex ? 2.5 : 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("透明度")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.75))
+                Slider(value: subOpacityBinding(target), in: target == 0 ? 0.1...1.0 : 0.0...1.0)
+                    .tint(.white)
+            }
+            Text("点颜色即生效并返回上一页")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.45))
+        }
+    }
+
+    private func setSubColorHex(_ target: Int, _ hex: String) {
+        switch target {
+        case 0: subColor = hex
+        case 1: subOutlineColor = hex
+        default: subShadowColor = hex
+        }
+    }
+
+    private func subOpacityBinding(_ target: Int) -> Binding<Double> {
+        switch target {
+        case 0: return $subOpacity
+        case 1: return $subOutlineOpacity
+        default: return $subShadowOpacity
+        }
     }
 
     private func settingsRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
@@ -1070,6 +1152,7 @@ struct PlayerScreen: View {
     }
 
     private func closeSubtitleSettings() {
+        subColorTarget = nil
         withAnimation(.easeInOut(duration: 0.25)) { showSubtitleSettings = false }
         pokeControls()
     }
@@ -1862,18 +1945,16 @@ struct SubtitleTextStyle: ViewModifier {
 /// Colour well with a liquid-glass rim (his call: the subtitle
 /// panel's colour discs get glass borders, not the native picker's
 /// plain ring). The colour disc sits inside a slightly larger glass
-/// circle; tapping opens a compact preset palette — NOT the full
-/// system colour panel (网格/光谱/滑块 that he called to cancel on
-/// 2026-12-01, option 1: preset swatches instead).
+/// circle. Tapping does NOT open any sheet — the settings panel
+/// itself flips to its colour sub-page (his 2026-12-01 call: the
+/// system colour panel was cancelled, then the palette sheet was
+/// still too "full-screen"; selection belongs inside the panel).
 struct GlassColorWell: View {
     var color: Binding<Color>
-    var supportsOpacity: Bool = false
-    @State private var showPicker = false
+    var onTap: () -> Void
 
     var body: some View {
-        Button {
-            showPicker = true
-        } label: {
+        Button(action: onTap) {
             ZStack {
                 Circle()
                     .frame(width: 27, height: 27)
@@ -1886,62 +1967,6 @@ struct GlassColorWell: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .sheet(isPresented: $showPicker) {
-            PresetColorPalette(color: color) { showPicker = false }
-                .presentationDetents([.height(240)])
-        }
-    }
-}
-
-/// Preset swatch palette for the three subtitle colours: twelve
-/// common colours in a 6x2 grid, tap to apply and close. Picking a
-/// colour preserves the current alpha — opacity stays owned by the
-/// panel's sliders, exactly as before.
-struct PresetColorPalette: View {
-    var color: Binding<Color>
-    var onPick: () -> Void
-
-    private let presets: [String] = [
-        "#FFFFFF", "#FFD60A", "#FF9F0A", "#FF453A", "#FF6482", "#BF5AF2",
-        "#0A84FF", "#64D2FF", "#32D74B", "#98989F", "#636366", "#000000",
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("选择颜色")
-                .font(.headline)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 14) {
-                ForEach(presets, id: \.self) { hex in
-                    Button {
-                        apply(hex)
-                    } label: {
-                        Circle()
-                            .fill(Color(hexString: hex))
-                            .frame(width: 40, height: 40)
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Text("透明度用字幕设置里的滑块调，选颜色不会改动它")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func apply(_ hex: String) {
-        // Keep the current alpha so the separate opacity sliders
-        // remain the single source of truth for transparency.
-        var alpha: CGFloat = 1
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-        if UIColor(color.wrappedValue).getRed(&r, green: &g, blue: &b, alpha: &alpha) {
-            // alpha read; colour itself is replaced below
-        }
-        let base = UIColor(Color(hexString: hex))
-        color.wrappedValue = Color(uiColor: base.withAlphaComponent(alpha))
-        onPick()
     }
 }
 

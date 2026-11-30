@@ -2,6 +2,44 @@ import SwiftUI
 import WebKit
 import AVKit
 
+/// 禁止 ScrollView 下拉过冲（他 2026-12-01 定：首页与详情页往下
+/// 硬拉会露出底下的白色，太丑）。SwiftUI 没有直接开关，借一个
+/// 背景探针视图找到底层的 UIScrollView 关掉 bounces。
+struct NoOverscrollModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(OverscrollProbe())
+    }
+}
+
+private struct OverscrollProbe: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isHidden = true
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            var node = uiView.superview
+            while let current = node {
+                if let scroll = current as? UIScrollView {
+                    scroll.bounces = false
+                    scroll.alwaysBounceVertical = false
+                    break
+                }
+                node = current.superview
+            }
+        }
+    }
+}
+
+extension View {
+    func noOverscroll() -> some View {
+        modifier(NoOverscrollModifier())
+    }
+}
+
 /// Shared duration formatter: ticks -> "2小时15分" / "45分钟".
 func formatDuration(_ ticks: Int64) -> String {
     let totalMinutes = Int(ticks / 10_000_000 / 60)
@@ -224,6 +262,9 @@ struct HomeView: View {
         .task { await load() }
         // 下拉刷新已取消（2026-12-01 他定的）：首页不再挂
         // refreshable；加载失败改走空状态里的「重新加载」按钮
+        // 同日他又定：首页与详情页都禁止下拉过冲——往下硬拉会
+        // 露出底下的白色，太丑；拉伸头图随之失效（minY 不再 >0）
+        .noOverscroll()
     }
 
     // 首页空状态：整页什么都没加载出来时才显示，居中灰色提示
@@ -939,6 +980,7 @@ struct DetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .ignoresSafeArea(edges: .top)
+            .noOverscroll()
             .overlay(alignment: .topLeading) {
                 Button {
                     dismiss()
@@ -1752,12 +1794,12 @@ struct PersonView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    // 只放 ✕ 本体：工具栏按钮在 iOS 26 自带一圈玻璃
+                    // 底，自己再叠一层 glassEffect 就成了他截图里的
+                    // 双圈（2026-12-01 他问「這對嗎」——不对，已去）
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .bold))
-                            .frame(width: 34, height: 34)
-                            .glassEffect(.regular, in: Circle())
-                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -2495,7 +2537,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.48")
+                        Text("版本 2.49")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
