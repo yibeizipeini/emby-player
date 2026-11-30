@@ -413,13 +413,21 @@ struct WideRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 5) {
+            // 标题行与 PosterRow 对齐：原来只有标题 + 装饰 chevron、
+            // 点了没反应（他实测反馈点不开）；改成右侧「查看全部」
+            // 入口，NavigationLink{ } label: 写法与 PosterRow 同款
+            HStack {
                 Text(title)
                     .font(.title3).bold()
                     .foregroundStyle(Color(UIColor.label))
-                Image(systemName: "chevron.right")
-                    .font(.subheadline).bold()
-                    .foregroundColor(Color(UIColor.label).opacity(0.5))
+                Spacer()
+                NavigationLink {
+                    WideGridView(title: title, items: items, onSelect: onSelect)
+                } label: {
+                    Text("查看全部")
+                        .font(.subheadline)
+                        .foregroundColor(Color(UIColor.label).opacity(0.75))
+                }
             }
             .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -444,6 +452,8 @@ struct WideRow: View {
 struct WideCard: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
+    // 全部页里宽度撑满（16:9 按可用宽度算高）；行内保持 240×135
+    var fillsWidth: Bool = false
     // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
     // TMDB 没有才退回服务器图
     @State private var tmdbImage: URL?
@@ -473,18 +483,24 @@ struct WideCard: View {
                     .frame(height: 4)
                 }
             }
-            .frame(width: 240, height: 135)
+            .frame(width: fillsWidth ? nil : 240, height: fillsWidth ? nil : 135)
+            .aspectRatio(fillsWidth ? 16.0 / 9.0 : nil, contentMode: .fit)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             Text(item.SeriesName ?? item.Name)
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
                 .lineLimit(1)
-                .frame(width: 240, alignment: .leading)
+                .frame(width: fillsWidth ? nil : 240,
+                       maxWidth: fillsWidth ? .infinity : nil,
+                       alignment: .leading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.6))
                 .lineLimit(1)
-                .frame(width: 240, alignment: .leading)
+                .frame(width: fillsWidth ? nil : 240,
+                       maxWidth: fillsWidth ? .infinity : nil,
+                       alignment: .leading)
         }
         .task(id: item.Id) {
             if item.type == "Episode" {
@@ -512,6 +528,33 @@ struct WideCard: View {
             parts.append("还剩 \(remain) 分钟")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// 「继续观看」查看全部页：宽卡单列竖排、宽度撑满（左右留边距），
+/// 骨架与 PosterGridView 对齐（AppBackground + ScrollView）；
+/// 点卡走 onSelect 回调（HomeView 往 homePath 里 append），
+/// 与行内点卡行为一致，不另注册导航目的地
+struct WideGridView: View {
+    let title: String
+    let items: [EmbyItem]
+    var onSelect: ((EmbyItem) -> Void)? = nil
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(items) { item in
+                        WideCard(item: item, fillsWidth: true)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect?(item) }
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle(title)
     }
 }
 
@@ -866,19 +909,31 @@ struct DetailView: View {
             // 裁得更狠、半张脸出框（他 2026-11-30 截图说改得不像样子），
             // 改回 16:9 的已知良好状态
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            if !metaLine.isEmpty {
-                Text(metaLine)
-                    .font(.subheadline)
-                    .foregroundColor(Color(UIColor.label).opacity(0.65))
-                    .multilineTextAlignment(.center)
+            if !genreLine.isEmpty || !restLine.isEmpty {
+                VStack(spacing: 3) {
+                    if !genreLine.isEmpty {
+                        Text(genreLine)
+                            .font(.subheadline).bold()
+                            .foregroundColor(Color(UIColor.label))
+                            .multilineTextAlignment(.center)
+                    }
+                    if !restLine.isEmpty {
+                        Text(restLine)
+                            .font(.subheadline)
+                            .foregroundColor(Color(UIColor.label).opacity(0.65))
+                            .multilineTextAlignment(.center)
+                    }
+                }
             }
         }
     }
 
-    private var metaLine: String {
+    private var genreLine: String {
+        (current.Genres ?? []).prefix(3).map(genreZH).joined(separator: "/")
+    }
+
+    private var restLine: String {
         var parts: [String] = []
-        let genres = (current.Genres ?? []).prefix(3).map(genreZH)
-        if !genres.isEmpty { parts.append(genres.joined(separator: "/")) }
         if let d = premiereText { parts.append(d) }
         if let c = countryText { parts.append(c) }
         if let t = current.RunTimeTicks, t > 0 { parts.append(formatDuration(t)) }
@@ -1093,12 +1148,11 @@ struct DetailView: View {
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundColor(.black)
+                        .foregroundColor(Color(UIColor.label))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(Color.white)
-                        .clipShape(Capsule())
-                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        .glassEffect(.regular, in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 HStack(spacing: 2) {
@@ -1592,7 +1646,14 @@ struct PersonView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .frame(width: 34, height: 34)
+                            .glassEffect(.regular, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .navigationDestination(for: EmbyItem.self) { item in
@@ -2294,7 +2355,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.46")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.47")
                     }
                     .glassCard(cornerRadius: 14)
 
