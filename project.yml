@@ -31,6 +31,11 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     settings:
       base:
+        # The asset catalog (added for the TMDB logo) makes XcodeGen
+        # default ASSETCATALOG_COMPILER_APPICON_NAME to "AppIcon",
+        # but the app deliberately has no icon set yet — actool then
+        # fails the build. Empty = no app icon, as before the catalog.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         PRODUCT_BUNDLE_IDENTIFIER: com.yibeizipeini.embyplayer
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
