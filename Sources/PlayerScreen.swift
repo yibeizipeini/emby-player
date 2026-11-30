@@ -334,12 +334,7 @@ struct PlayerScreen: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        HStack {
-                            AirPlayButton()
-                                .frame(width: 22, height: 22)
-                        }
-                        .frame(width: 34, height: 34)
-                        .glassEffect(.clear, in: Circle())
+                        // 左上角原 AirPlay 投屏按钮：他 2026-11-30 说取消掉
                         Spacer()
                     }
                     statusText
@@ -505,6 +500,23 @@ struct PlayerScreen: View {
         pokeControls()
     }
 
+    private let rateSteps: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    private var rateIndexBinding: Binding<Double> {
+        Binding(
+            get: { Double(rateSteps.firstIndex(where: { Float($0) == rate }) ?? 2) },
+            set: { newVal in
+                let idx = min(max(Int(newVal.rounded()), 0), rateSteps.count - 1)
+                let r = rateSteps[idx]
+                if Float(r) != rate {
+                    rate = Float(r)
+                    coordinator.playerLayer?.player.playbackRate = Float(r)
+                }
+                pokeControls()
+            }
+        )
+    }
+
     private var morePanel: some View {
         GeometryReader { geo in
             ZStack(alignment: .trailing) {
@@ -535,29 +547,29 @@ struct PlayerScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("倍速")
-                            .font(.caption).bold()
-                            .foregroundColor(.white.opacity(0.55))
-                        HStack(spacing: 6) {
-                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                                Button {
-                                    rate = Float(r)
-                                    coordinator.playerLayer?.player.playbackRate = Float(r)
-                                    pokeControls()
-                                } label: {
-                                    Text(rateText(r) + "×")
-                                        .font(.caption).bold()
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.65)
-                                        .foregroundColor(Float(r) == rate ? .black : .white)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 8)
-                                        .background(Float(r) == rate ? Color.white : Color.white.opacity(0.14))
-                                        .clipShape(Capsule())
-                                        .contentShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("倍速")
+                                .font(.caption).bold()
+                                .foregroundColor(.white.opacity(0.55))
+                            Spacer()
+                            Text(rateText(Double(rate)) + "×")
+                                .font(.title3).bold()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+                        // 滑杆式（他 2026-11-30 在 4 个方案里选了 2）：6 档刻度，
+                        // 拖到哪档吸附哪档，下方一排小字标每档倍数
+                        Slider(value: rateIndexBinding, in: 0...5, step: 1)
+                            .tint(.white)
+                        HStack(spacing: 0) {
+                            ForEach(rateSteps, id: \.self) { r in
+                                Text(rateText(r))
+                                    .font(.caption2)
+                                    .foregroundColor(Float(r) == rate ? .white : .white.opacity(0.45))
+                                    .frame(maxWidth: .infinity)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                         }
                     }
@@ -587,6 +599,16 @@ struct PlayerScreen: View {
         }
     }
 
+    // 画幅按钮图标随当前模式切换（他 2026-11-30 要求）：适应=向内收、
+    // 填充=向外扩（双箭头）、拉伸=四角扩满
+    private var scaleIcon: String {
+        switch scaleMode {
+        case 1: return "arrow.up.left.and.arrow.down.right"
+        case 2: return "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left"
+        default: return "arrow.down.right.and.arrow.up.left"
+        }
+    }
+
     private var scaleMenu: some View {
         Button {
             scaleMode = (scaleMode + 1) % 3
@@ -594,7 +616,7 @@ struct PlayerScreen: View {
             PLog.add("画面模式切换=\(scaleMode)")
             pokeControls()
         } label: {
-            Image(systemName: "aspectratio")
+            Image(systemName: scaleIcon)
                 .font(.subheadline)
                 .foregroundColor(.white)
                 .frame(width: 36, height: 34)

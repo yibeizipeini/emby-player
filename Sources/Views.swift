@@ -781,13 +781,15 @@ struct DetailView: View {
     // MARK: page background (fixed gradient, not poster-derived)
 
     private var detailGradientBackground: some View {
+        // 第一版色差太浅、他 2026-11-30 说「不够效果」：两头都加深，
+        // 顶部带明显的蓝灰、往下再收掉
         LinearGradient(
             colors: colorScheme == .light
-                ? [Color(red: 0.84, green: 0.88, blue: 0.98),
-                   Color(red: 0.93, green: 0.95, blue: 1.0),
-                   Color(red: 0.98, green: 0.98, blue: 1.0)]
-                : [Color(red: 0.09, green: 0.10, blue: 0.17),
-                   Color(red: 0.04, green: 0.04, blue: 0.08),
+                ? [Color(red: 0.55, green: 0.65, blue: 0.90),
+                   Color(red: 0.78, green: 0.84, blue: 0.96),
+                   Color(red: 0.96, green: 0.97, blue: 1.0)]
+                : [Color(red: 0.17, green: 0.20, blue: 0.36),
+                   Color(red: 0.07, green: 0.08, blue: 0.16),
                    Color.black],
             startPoint: .top, endPoint: .bottom
         )
@@ -1845,6 +1847,15 @@ struct EpisodeCard: View {
             }
             .font(.caption)
             .foregroundColor(Color(UIColor.label).opacity(0.62))
+            // 单集简介（他 2026-11-30 要求加）：数据本来就随剧集列表取回来了
+            // （fetchEpisodes 带 Fields=Overview），之前没显示
+            if let ov = episode.Overview, !ov.isEmpty {
+                Text(ov)
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.62))
+                    .lineLimit(3)
+                    .frame(width: 208, alignment: .leading)
+            }
         }
     }
 
@@ -2292,7 +2303,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.38")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.39")
                     }
                     .glassCard(cornerRadius: 14)
 
