@@ -517,8 +517,8 @@ final class EmbyClient: ObservableObject {
     }
 
     /// Direct-play URL: the server streams the original file untouched (Static=true)
-    /// and KSPlayer/FFmpeg demuxes it locally, so mkv and other containers AVPlayer
-    /// cannot handle play as-is. Resume is handled client-side via KSOptions.startPlayTime.
+    /// and mpv/FFmpeg demuxes it locally, so mkv and other containers AVPlayer
+    /// cannot handle play as-is. Resume is handled client-side via MPVOptions.startPlayTime.
     func directStreamURL(_ item: EmbyItem) -> URL {
         var s = "\(base)/Videos/\(item.Id)/stream"
         s += "?UserId=\(userId)&DeviceId=\(deviceId)&api_key=\(token)&Static=true"

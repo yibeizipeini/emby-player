@@ -1,0 +1,963 @@
+//
+//  MPVPlayerCore.swift
+//  EmbyPlayer
+//
+//  Playback engine facade backed by mpv (MPVKit 1.1.0-n9.0.2, LGPL
+//  product "MPVKit", libmpv + FFmpeg n9.0.2). This file replaced the
+//  KSPlayer 2.3.4 engine in v2.45; PlayerScreen's UI is unchanged and
+//  talks to the same-shaped facade it used before:
+//
+//    MPVPlayerView (+ Coordinator)  ~ the SwiftUI player view
+//    MPVPlayerLayer                 ~ owns one mpv handle via the VC
+//    MPVPlayer                      ~ rate / content mode / tracks
+//    MPVPlayerTrack                 ~ one audio/subtitle/video track
+//    MPVSubtitleModel               ~ subtitle list + selection mirror
+//
+//  Rendering follows MPVKit's Demo-iOS Metal path: the mpv "wid" is a
+//  CAMetalLayer, vo=gpu-next, gpu-api=vulkan, gpu-context=moltenvk,
+//  hwdec=videotoolbox. Subtitles are rendered natively by mpv
+//  (libass for text, native bitmap rendering for PGS/DVB), so
+//  MPVSubtitleModel.parts always stays empty and the app's
+//  SubtitleOverlay draws nothing; the subtitle style settings are
+//  mapped onto mpv sub-* properties instead (see applySubtitleStyle).
+//
+//  Playback state is synthesized from mpv property observations
+//  (pause / paused-for-cache / eof-reached / time-pos / duration)
+//  plus the START_FILE / FILE_LOADED / END_FILE events.
+//
+
+import AVFoundation
+import Foundation
+import Libmpv
+import SwiftUI
+import UIKit
+
+// MARK: - State (same cases and isPlaying semantics as the old engine)
+
+public enum MPVPlayerState: CustomStringConvertible {
+    case initialized
+    case preparing
+    case readyToPlay
+    case buffering
+    case bufferFinished
+    case paused
+    case playedToTheEnd
+    case error
+
+    public var description: String {
+        switch self {
+        case .initialized: return "initialized"
+        case .preparing: return "preparing"
+        case .readyToPlay: return "readyToPlay"
+        case .buffering: return "buffering"
+        case .bufferFinished: return "bufferFinished"
+        case .paused: return "paused"
+        case .playedToTheEnd: return "playedToTheEnd"
+        case .error: return "error"
+        }
+    }
+
+    /// Matches the old engine exactly: "playing" only while data is
+    /// flowing (buffering counts, paused / readyToPlay do not).
+    public var isPlaying: Bool { self == .buffering || self == .bufferFinished }
+}
+
+// MARK: - Options
+
+public final class MPVOptions {
+    /// Resume position in seconds; applied through mpv's "start"
+    /// property when the file is loaded.
+    public var startPlayTime: TimeInterval = 0
+    /// Kept for shape parity with the old options object. mpv decodes
+    /// image subtitles natively the moment a track is selected, so
+    /// there is nothing to configure here.
+    public var isSeekImageSubtitle: Bool = false
+    public init() {}
+}
+
+// MARK: - Subtitle info / parts / model
+
+public protocol MPVSubtitleInfo: AnyObject, Hashable, Identifiable {
+    var subtitleID: String { get }
+    var name: String { get }
+    var isEnabled: Bool { get set }
+}
+
+public extension MPVSubtitleInfo {
+    var id: String { subtitleID }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(subtitleID)
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.subtitleID == rhs.subtitleID
+    }
+}
+
+/// One rendered subtitle cue. mpv renders subtitles itself, so the
+/// model never produces parts; the type exists so SubtitleOverlay in
+/// PlayerScreen keeps its exact shape (it iterates an empty array).
+public struct MPVSubtitlePart: Identifiable {
+    public let id = UUID()
+    public var start: TimeInterval = 0
+    public var end: TimeInterval = 0
+    public var text: NSAttributedString?
+    public var image: UIImage?
+    public init() {}
+}
+
+public final class MPVSubtitleModel: ObservableObject {
+    @Published public private(set) var subtitleInfos: [any MPVSubtitleInfo] = []
+    @Published public private(set) var parts: [MPVSubtitlePart] = []
+
+    /// Selection changes drive the engine through the track's
+    /// isEnabled setter, exactly like the old subtitle model did.
+    public var selectedSubtitleInfo: (any MPVSubtitleInfo)? {
+        didSet {
+            if let oldValue, oldValue.subtitleID != selectedSubtitleInfo?.subtitleID {
+                oldValue.isEnabled = false
+            }
+            selectedSubtitleInfo?.isEnabled = true
+        }
+    }
+
+    public init() {}
+
+    /// Engine-side sync after the track list or mpv's own subtitle
+    /// selection changed. Skips the assignment when the selection is
+    /// unchanged so a refresh doesn't re-trigger engine selection.
+    func updateInfos(_ infos: [any MPVSubtitleInfo], selectedID: String?) {
+        subtitleInfos = infos
+        let sel = infos.first { $0.subtitleID == selectedID }
+        if sel?.subtitleID != selectedSubtitleInfo?.subtitleID {
+            selectedSubtitleInfo = sel
+        }
+    }
+}
+
+// MARK: - Tracks
+
+public final class MPVPlayerTrack: MPVSubtitleInfo {
+    /// mpv's per-file track id (the value aid/sid/vid take).
+    public let trackID: Int32
+    public let mediaType: AVMediaType
+    public let name: String
+    public let languageCode: String?
+    public let codec: String?
+    /// Back-reference used to read and drive the live selection.
+    weak var layer: MPVPlayerLayer?
+
+    public var subtitleID: String { "mpv-\(mediaType.rawValue)-\(trackID)" }
+
+    init(trackID: Int32, mediaType: AVMediaType, name: String, languageCode: String?, codec: String?) {
+        self.trackID = trackID
+        self.mediaType = mediaType
+        self.name = name
+        self.languageCode = languageCode
+        self.codec = codec
+    }
+
+    /// Live selection state, read straight from mpv (aid/sid/vid), so
+    /// menus always show the track that is actually playing.
+    public var isEnabled: Bool {
+        get {
+            guard let vc = layer?.viewController else { return false }
+            switch mediaType {
+            case .audio: return vc.getInt("aid") == Int64(trackID)
+            case .subtitle: return vc.getInt("sid") == Int64(trackID)
+            case .video: return vc.getInt("vid") == Int64(trackID)
+            default: return false
+            }
+        }
+        set {
+            guard let vc = layer?.viewController else { return }
+            if newValue {
+                switch mediaType {
+                case .audio: vc.setPropertyInt("aid", Int64(trackID))
+                case .subtitle: vc.setPropertyInt("sid", Int64(trackID))
+                case .video: vc.setPropertyInt("vid", Int64(trackID))
+                default: break
+                }
+            } else if mediaType == .subtitle, vc.getInt("sid") == Int64(trackID) {
+                vc.setPropertyString("sid", "no")
+            }
+        }
+    }
+}
+
+// MARK: - Dynamic info (network speed pill)
+
+public struct MPVDynamicInfo {
+    /// Cumulative bytes pulled by the demuxer. mpv exposes no direct
+    /// counter, so the layer integrates "cache-speed" over time; the
+    /// UI only differences it once a second, which is exactly the
+    /// smoothed download speed it displays.
+    public var bytesRead: Int64
+}
+
+// MARK: - Player (rate / content mode / tracks facade)
+
+public final class MPVPlayer {
+    weak var layer: MPVPlayerLayer?
+    private var storedRate: Float = 1.0
+    private var storedContentMode: UIView.ContentMode = .scaleAspectFit
+
+    public var playbackRate: Float {
+        get { storedRate }
+        set {
+            storedRate = newValue
+            layer?.viewController.setPropertyDouble("speed", Double(newValue))
+        }
+    }
+
+    /// Maps onto mpv scaling: fit = keepaspect + panscan 0,
+    /// fill = keepaspect + panscan 1 (crop), stretch = keepaspect off.
+    public var contentMode: UIView.ContentMode {
+        get { storedContentMode }
+        set {
+            storedContentMode = newValue
+            applyContentMode()
+        }
+    }
+
+    func applyContentMode() {
+        guard let vc = layer?.viewController else { return }
+        switch storedContentMode {
+        case .scaleAspectFill:
+            vc.setPropertyString("keepaspect", "yes")
+            vc.setPropertyDouble("panscan", 1.0)
+        case .scaleToFill:
+            vc.setPropertyString("keepaspect", "no")
+            vc.setPropertyDouble("panscan", 0.0)
+        default:
+            vc.setPropertyString("keepaspect", "yes")
+            vc.setPropertyDouble("panscan", 0.0)
+        }
+    }
+
+    /// Re-applied on every FILE_LOADED: a fresh file resets mpv's
+    /// speed to 1.0 and the UI's rate / scale choices must win.
+    func applyRateAndContentMode() {
+        if storedRate != 1.0 {
+            layer?.viewController.setPropertyDouble("speed", Double(storedRate))
+        }
+        applyContentMode()
+    }
+
+    public var naturalSize: CGSize {
+        guard let vc = layer?.viewController else { return .zero }
+        let w = vc.getInt("video-params/w")
+        let h = vc.getInt("video-params/h")
+        if w > 0, h > 0 { return CGSize(width: w, height: h) }
+        return CGSize(width: vc.getDouble("width"), height: vc.getDouble("height"))
+    }
+
+    public var dynamicInfo: MPVDynamicInfo? {
+        guard let layer else { return nil }
+        return MPVDynamicInfo(bytesRead: layer.currentBytesRead)
+    }
+
+    public func tracks(mediaType: AVMediaType) -> [MPVPlayerTrack] {
+        layer?.cachedTracks.filter { $0.mediaType == mediaType } ?? []
+    }
+
+    public func select(track: MPVPlayerTrack) {
+        track.isEnabled = true
+    }
+}
+
+// MARK: - Metal layer (from MPVKit's Demo-iOS, renamed)
+
+final class MPVMetalLayer: CAMetalLayer {
+    // Workaround for a MoltenVK quirk that sets drawableSize to 1x1 to
+    // forcefully complete the presentation, causing flicker and the
+    // drawableSize possibly staying at 1x1.
+    // https://github.com/mpv-player/mpv/pull/13651
+    override var drawableSize: CGSize {
+        get { return super.drawableSize }
+        set {
+            if Int(newValue.width) > 1 && Int(newValue.height) > 1 {
+                super.drawableSize = newValue
+            }
+        }
+    }
+
+    // Hack for target-colorspace-hint: updating
+    // wantsExtendedDynamicRangeContent must run on the main thread to
+    // activate the screen's EDR mode.
+    override var wantsExtendedDynamicRangeContent: Bool {
+        get { return super.wantsExtendedDynamicRangeContent }
+        set {
+            if Thread.isMainThread {
+                super.wantsExtendedDynamicRangeContent = newValue
+            } else {
+                DispatchQueue.main.sync {
+                    super.wantsExtendedDynamicRangeContent = newValue
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Engine delegate (view controller -> layer, always on main)
+
+protocol MPVEngineDelegate: AnyObject {
+    func engineDidStartFile()
+    func engineDidLoadFile()
+    func engineDidEndFile(reason: mpv_end_file_reason, error: Int32)
+    func enginePropertyDidChange(_ name: String)
+}
+
+// MARK: - mpv view controller (blueprint: MPVKit Demo-iOS Metal path)
+
+final class MPVPlayerViewController: UIViewController {
+    var metalLayer = MPVMetalLayer()
+    private var mpv: OpaquePointer!
+    private lazy var eventQueue = DispatchQueue(label: "mpv.engine.events", qos: .userInitiated)
+    weak var delegate: MPVEngineDelegate?
+    var playUrl: URL?
+    var playStartTime: TimeInterval = 0
+    private var didSetup = false
+    private var shuttingDown = false
+    private var wasPlayingBeforeBackground = false
+    private var lastSubtitleStyleKey: String?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        metalLayer.frame = view.bounds
+        metalLayer.contentsScale = UIScreen.main.nativeScale
+        metalLayer.framebufferOnly = true
+        metalLayer.backgroundColor = UIColor.black.cgColor
+        view.layer.addSublayer(metalLayer)
+
+        setupMpv()
+
+        if let url = playUrl {
+            loadFile(url, start: playStartTime)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        metalLayer.frame = view.bounds
+        if view.bounds.width > 1, view.bounds.height > 1 {
+            metalLayer.drawableSize = CGSize(
+                width: view.bounds.width * metalLayer.contentsScale,
+                height: view.bounds.height * metalLayer.contentsScale)
+        }
+    }
+
+    private func setupMpv() {
+        guard !didSetup else { return }
+        didSetup = true
+        mpv = mpv_create()
+        if mpv == nil {
+            print("MPVPlayerCore: failed creating mpv context")
+            return
+        }
+
+        // https://mpv.io/manual/stable/#options
+        #if DEBUG
+        checkError(mpv_request_log_messages(mpv, "debug"))
+        #else
+        checkError(mpv_request_log_messages(mpv, "no"))
+        #endif
+        checkError(mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &metalLayer))
+        checkError(mpv_set_option_string(mpv, "vo", "gpu-next"))
+        checkError(mpv_set_option_string(mpv, "gpu-api", "vulkan"))
+        checkError(mpv_set_option_string(mpv, "gpu-context", "moltenvk"))
+        checkError(mpv_set_option_string(mpv, "hwdec", "videotoolbox"))
+        checkError(mpv_set_option_string(mpv, "subs-match-os-language", "yes"))
+        checkError(mpv_set_option_string(mpv, "subs-fallback", "yes"))
+        checkError(mpv_set_option_string(mpv, "sub-auto", "fuzzy"))
+
+        checkError(mpv_initialize(mpv))
+
+        // Play through the silent switch, as the old engine arranged
+        // internally; mpv's avfoundation output rides this session.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, 0, "eof-reached", MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE)
+        mpv_observe_property(mpv, 0, "sid", MPV_FORMAT_INT64)
+        mpv_observe_property(mpv, 0, "cache-speed", MPV_FORMAT_INT64)
+        mpv_set_wakeup_callback(mpv, { ctx in
+            guard let ctx else { return }
+            let vc = Unmanaged<MPVPlayerViewController>.fromOpaque(ctx).takeUnretainedValue()
+            vc.readEvents()
+        }, UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()))
+
+        applySubtitleStyle()
+        setupNotifications()
+    }
+
+    // MARK: Notifications (background black-screen fix + live subtitle style)
+
+    private func setupNotifications() {
+        NotificationCenter.default.addObserver(self, selector: #selector(enterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(enterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(userDefaultsDidChange), name: UserDefaults.didChangeNotification, object: nil)
+    }
+
+    @objc private func enterBackground() {
+        // Fix black screen issue when app enters foreground again.
+        // Unlike the demo, only resume on foreground if playback was
+        // actually running; a user-paused video must stay paused.
+        wasPlayingBeforeBackground = !getFlag("pause")
+        setPause(true)
+        setPropertyString("vid", "no")
+    }
+
+    @objc private func enterForeground() {
+        setPropertyString("vid", "auto")
+        if wasPlayingBeforeBackground {
+            setPause(false)
+        }
+    }
+
+    @objc private func userDefaultsDidChange() {
+        applySubtitleStyle()
+    }
+
+    // MARK: Subtitle style (app settings -> mpv sub-* properties)
+
+    /// The subtitle settings panel writes UserDefaults keys
+    /// (sub_font_size / sub_bold / sub_color / sub_opacity /
+    /// sub_outline(+color) / sub_shadow(+color)); mirror them onto
+    /// mpv. The mapped key string is cached because PLog also writes
+    /// UserDefaults constantly and didChange fires for those too.
+    func applySubtitleStyle() {
+        guard mpv != nil else { return }
+        let d = UserDefaults.standard
+        let fontSize = (d.object(forKey: "sub_font_size") as? Double) ?? 16
+        let bold = (d.object(forKey: "sub_bold") as? Bool) ?? true
+        let colorHex = (d.object(forKey: "sub_color") as? String) ?? "#FFFFFF"
+        let opacity = (d.object(forKey: "sub_opacity") as? Double) ?? 1.0
+        let outline = (d.object(forKey: "sub_outline") as? Bool) ?? true
+        let outlineHex = (d.object(forKey: "sub_outline_color") as? String) ?? "#000000"
+        let shadow = (d.object(forKey: "sub_shadow") as? Bool) ?? true
+        let shadowHex = (d.object(forKey: "sub_shadow_color") as? String) ?? "#000000"
+        let key = "\(fontSize)|\(bold)|\(colorHex)|\(opacity)|\(outline)|\(outlineHex)|\(shadow)|\(shadowHex)"
+        guard key != lastSubtitleStyleKey else { return }
+        lastSubtitleStyleKey = key
+
+        // mpv's sub-font-size is in ASS points at a 720p reference
+        // (default 55); the app's sizes are SwiftUI points where 16 is
+        // "standard", so scale by ~3.
+        setPropertyDouble("sub-font-size", fontSize * 3.0)
+        setPropertyFlag("sub-bold", bold)
+        setPropertyString("sub-color", Self.assColor(colorHex, opacity: opacity))
+        setPropertyDouble("sub-border-size", outline ? 2.5 : 0)
+        setPropertyString("sub-border-color", Self.rgbColor(outlineHex))
+        setPropertyDouble("sub-shadow-offset", shadow ? 2.0 : 0)
+        setPropertyString("sub-shadow-color", Self.rgbColor(shadowHex))
+    }
+
+    /// "#RRGGBB" + opacity -> mpv/ASS "#RRGGBBAA" (AA is transparency:
+    /// 00 = opaque, FF = fully transparent).
+    private static func assColor(_ hex: String, opacity: Double) -> String {
+        let rgb = rgbColor(hex)
+        let alpha = Int(((1.0 - min(max(opacity, 0), 1)) * 255).rounded())
+        return String(format: "%@%02X", rgb, alpha)
+    }
+
+    private static func rgbColor(_ hex: String) -> String {
+        var s = hex.trimmingCharacters(in: .whitespaces).uppercased()
+        if !s.hasPrefix("#") { s = "#" + s }
+        return s.count == 7 ? s : "#FFFFFF"
+    }
+
+    // MARK: File loading / transport
+
+    func loadFile(_ url: URL, start: TimeInterval) {
+        playUrl = url
+        playStartTime = start
+        guard mpv != nil else { return }
+        // "start" is a per-file option; setting it as a property right
+        // before loadfile applies it to the file being loaded.
+        if start > 0.05 {
+            setPropertyString("start", String(start))
+        } else {
+            setPropertyString("start", "none")
+        }
+        command("loadfile", args: [url.absoluteString, "replace"])
+    }
+
+    func setPause(_ paused: Bool) {
+        setPropertyFlag("pause", paused)
+    }
+
+    func seekAbsolute(_ seconds: Double) {
+        command("seek", args: [String(seconds), "absolute+exact"])
+    }
+
+    func shutdown() {
+        NotificationCenter.default.removeObserver(self)
+        guard let handle = mpv else { return }
+        shuttingDown = true
+        mpv_set_wakeup_callback(handle, nil, nil)
+        // Destroy on the event queue so a readEvents pass can never be
+        // inside mpv_wait_event while the handle goes away.
+        eventQueue.sync {
+            self.mpv = nil
+            mpv_terminate_destroy(handle)
+        }
+    }
+
+    // MARK: Track list
+
+    func readTracks() -> [MPVPlayerTrack] {
+        guard mpv != nil else { return [] }
+        let count = Int(getInt("track-list/count"))
+        var result: [MPVPlayerTrack] = []
+        var subIndex = 0
+        for i in 0..<count {
+            let mediaType: AVMediaType
+            switch getString("track-list/\(i)/type") ?? "" {
+            case "video": mediaType = .video
+            case "audio": mediaType = .audio
+            case "sub": mediaType = .subtitle
+            default: continue
+            }
+            let id = Int32(getInt("track-list/\(i)/id"))
+            let title = getString("track-list/\(i)/title")
+            let lang = getString("track-list/\(i)/lang")
+            let codec = getString("track-list/\(i)/codec") ?? ""
+            let name: String
+            if let title, !title.isEmpty {
+                name = title
+            } else if mediaType == .audio {
+                let langName = lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "音轨"
+                var detail = codec.uppercased()
+                switch getInt("track-list/\(i)/demux-channel-count") {
+                case 6: detail += " 5.1"
+                case 8: detail += " 7.1"
+                case 2: detail += " 2.0"
+                default: break
+                }
+                name = detail.isEmpty ? langName : "\(langName) (\(detail))"
+            } else if mediaType == .subtitle {
+                subIndex += 1
+                name = lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "字幕 \(subIndex)"
+            } else {
+                name = "视频"
+            }
+            result.append(MPVPlayerTrack(trackID: id, mediaType: mediaType, name: name, languageCode: lang, codec: codec))
+        }
+        return result
+    }
+
+    // MARK: Property helpers
+
+    func getDouble(_ name: String) -> Double {
+        guard mpv != nil else { return 0 }
+        var data = Double()
+        mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &data)
+        return data
+    }
+
+    func getInt(_ name: String) -> Int64 {
+        guard mpv != nil else { return 0 }
+        var data = Int64()
+        mpv_get_property(mpv, name, MPV_FORMAT_INT64, &data)
+        return data
+    }
+
+    func getString(_ name: String) -> String? {
+        guard mpv != nil else { return nil }
+        let cstr = mpv_get_property_string(mpv, name)
+        let str: String? = cstr == nil ? nil : String(cString: cstr!)
+        mpv_free(cstr)
+        return str
+    }
+
+    func getFlag(_ name: String) -> Bool {
+        guard mpv != nil else { return false }
+        var data = Int32()
+        mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &data)
+        return data > 0
+    }
+
+    func setPropertyString(_ name: String, _ value: String) {
+        guard mpv != nil else { return }
+        mpv_set_property_string(mpv, name, value)
+    }
+
+    func setPropertyFlag(_ name: String, _ value: Bool) {
+        guard mpv != nil else { return }
+        var data: Int32 = value ? 1 : 0
+        mpv_set_property(mpv, name, MPV_FORMAT_FLAG, &data)
+    }
+
+    func setPropertyInt(_ name: String, _ value: Int64) {
+        guard mpv != nil else { return }
+        var data = value
+        mpv_set_property(mpv, name, MPV_FORMAT_INT64, &data)
+    }
+
+    func setPropertyDouble(_ name: String, _ value: Double) {
+        guard mpv != nil else { return }
+        var data = value
+        mpv_set_property(mpv, name, MPV_FORMAT_DOUBLE, &data)
+    }
+
+    // MARK: Command plumbing (from MPVKit's Demo-iOS)
+
+    func command(
+        _ command: String,
+        args: [String?] = [],
+        checkForErrors: Bool = true,
+        returnValueCallback: ((Int32) -> Void)? = nil
+    ) {
+        guard mpv != nil else { return }
+        var cargs = makeCArgs(command, args).map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
+        defer {
+            for ptr in cargs where ptr != nil {
+                free(UnsafeMutablePointer(mutating: ptr!))
+            }
+        }
+        let returnValue = mpv_command(mpv, &cargs)
+        if checkForErrors {
+            checkError(returnValue)
+        }
+        if let cb = returnValueCallback {
+            cb(returnValue)
+        }
+    }
+
+    private func makeCArgs(_ command: String, _ args: [String?]) -> [String?] {
+        if !args.isEmpty, args.last == nil {
+            fatalError("Command do not need a nil suffix")
+        }
+        var strArgs = args
+        strArgs.insert(command, at: 0)
+        strArgs.append(nil)
+        return strArgs
+    }
+
+    // MARK: Event loop (wakeup callback -> serial queue -> main)
+
+    private func readEvents() {
+        eventQueue.async { [weak self] in
+            guard let self, self.mpv != nil, !self.shuttingDown else { return }
+            while self.mpv != nil, !self.shuttingDown {
+                guard let event = mpv_wait_event(self.mpv, 0) else { break }
+                let eventID = event.pointee.event_id
+                if eventID == MPV_EVENT_NONE {
+                    break
+                }
+                switch eventID {
+                case MPV_EVENT_START_FILE:
+                    DispatchQueue.main.async { [weak self] in
+                        self?.delegate?.engineDidStartFile()
+                    }
+                case MPV_EVENT_FILE_LOADED:
+                    DispatchQueue.main.async { [weak self] in
+                        self?.delegate?.engineDidLoadFile()
+                    }
+                case MPV_EVENT_END_FILE:
+                    let endFile = UnsafePointer<mpv_event_end_file>(OpaquePointer(event.pointee.data))?.pointee
+                    let reason = endFile?.reason ?? MPV_END_FILE_REASON_ERROR
+                    let error = endFile?.error ?? 0
+                    DispatchQueue.main.async { [weak self] in
+                        self?.delegate?.engineDidEndFile(reason: reason, error: error)
+                    }
+                case MPV_EVENT_PROPERTY_CHANGE:
+                    if let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.pointee.data))?.pointee {
+                        let propertyName = String(cString: property.name)
+                        DispatchQueue.main.async { [weak self] in
+                            self?.delegate?.enginePropertyDidChange(propertyName)
+                        }
+                    }
+                case MPV_EVENT_LOG_MESSAGE:
+                    let msg = UnsafeMutablePointer<mpv_event_log_message>(OpaquePointer(event.pointee.data))
+                    if let msg {
+                        print("[\(String(cString: msg.pointee.prefix))] \(String(cString: msg.pointee.level)): \(String(cString: msg.pointee.text))", terminator: "")
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func checkError(_ status: CInt) {
+        if status < 0 {
+            print("MPV API error: \(String(cString: mpv_error_string(status)))")
+        }
+    }
+}
+
+// MARK: - Player layer (state machine + track cache)
+
+public final class MPVPlayerLayer: MPVEngineDelegate {
+    public private(set) var url: URL?
+    public let player: MPVPlayer
+    public private(set) var state: MPVPlayerState = .initialized {
+        didSet {
+            if state != oldValue {
+                coordinator?.onStateChanged?(self, state)
+            }
+        }
+    }
+    private(set) var options: MPVOptions
+    weak var coordinator: MPVPlayerView.Coordinator?
+    let viewController: MPVPlayerViewController
+    private(set) var cachedTracks: [MPVPlayerTrack] = []
+    private(set) var currentBytesRead: Int64 = 0
+
+    private var fileLoaded = false
+    private var pauseFlag = false
+    private var cacheFlag = false
+    private var endedFlag = false
+    private var failedFlag = false
+    private var lastCacheSampleAt: Date?
+
+    init(url: URL, options: MPVOptions, coordinator: MPVPlayerView.Coordinator) {
+        self.url = url
+        self.options = options
+        self.coordinator = coordinator
+        self.player = MPVPlayer()
+        self.viewController = MPVPlayerViewController()
+        player.layer = self
+        viewController.delegate = self
+        viewController.playUrl = url
+        viewController.playStartTime = options.startPlayTime
+    }
+
+    public func set(url: URL, options: MPVOptions) {
+        self.url = url
+        self.options = options
+        fileLoaded = false
+        endedFlag = false
+        failedFlag = false
+        cachedTracks = []
+        coordinator?.subtitleModel.updateInfos([], selectedID: nil)
+        state = .preparing
+        viewController.loadFile(url, start: options.startPlayTime)
+    }
+
+    public func play() {
+        pauseFlag = false
+        viewController.setPause(false)
+        recomputeState()
+    }
+
+    public func pause() {
+        pauseFlag = true
+        viewController.setPause(true)
+        recomputeState()
+    }
+
+    public func seek(time: TimeInterval, autoPlay: Bool, completion: @escaping (Bool) -> Void) {
+        endedFlag = false
+        viewController.seekAbsolute(time)
+        if autoPlay {
+            pauseFlag = false
+            viewController.setPause(false)
+        }
+        recomputeState()
+        completion(true)
+    }
+
+    public func shutdown() {
+        viewController.shutdown()
+    }
+
+    // MARK: State synthesis
+
+    private func recomputeState() {
+        let newState: MPVPlayerState
+        if failedFlag {
+            newState = .error
+        } else if endedFlag {
+            newState = .playedToTheEnd
+        } else if !fileLoaded {
+            newState = .preparing
+        } else if cacheFlag {
+            newState = .buffering
+        } else if pauseFlag {
+            newState = .paused
+        } else {
+            newState = .bufferFinished
+        }
+        state = newState
+    }
+
+    // MARK: MPVEngineDelegate (all callbacks arrive on the main queue)
+
+    func engineDidStartFile() {
+        fileLoaded = false
+        endedFlag = false
+        failedFlag = false
+        state = .preparing
+    }
+
+    func engineDidLoadFile() {
+        fileLoaded = true
+        refreshTracks()
+        player.applyRateAndContentMode()
+        // The old engine announced .readyToPlay exactly once per file
+        // (PlayerScreen reloads tracks on it), then settled into the
+        // computed state.
+        state = .readyToPlay
+        recomputeState()
+    }
+
+    func engineDidEndFile(reason: mpv_end_file_reason, error: Int32) {
+        switch reason {
+        case MPV_END_FILE_REASON_EOF:
+            endedFlag = true
+            recomputeState()
+        case MPV_END_FILE_REASON_ERROR:
+            failedFlag = true
+            recomputeState()
+        default:
+            // STOP / REDIRECT / QUIT: a replacement loadfile follows or
+            // the engine is going away; neither is end-of-playback.
+            break
+        }
+    }
+
+    func enginePropertyDidChange(_ name: String) {
+        switch name {
+        case "pause":
+            pauseFlag = viewController.getFlag("pause")
+            recomputeState()
+        case "paused-for-cache":
+            cacheFlag = viewController.getFlag("paused-for-cache")
+            recomputeState()
+        case "eof-reached":
+            if viewController.getFlag("eof-reached") {
+                endedFlag = true
+            }
+            recomputeState()
+        case "time-pos", "duration":
+            accumulateCacheBytes()
+            coordinator?.onPlay?(viewController.getDouble("time-pos"),
+                                  viewController.getDouble("duration"))
+        case "track-list":
+            if fileLoaded {
+                refreshTracks()
+            }
+        case "sid":
+            syncSubtitleSelection()
+        case "cache-speed":
+            accumulateCacheBytes()
+        default:
+            break
+        }
+    }
+
+    // MARK: Tracks
+
+    private func refreshTracks() {
+        let tracks = viewController.readTracks()
+        for track in tracks {
+            track.layer = self
+        }
+        cachedTracks = tracks
+        syncSubtitleSelection()
+    }
+
+    /// Mirror mpv's own subtitle selection (auto-selected on load, or
+    /// changed by track switches) into the subtitle model so the
+    /// panel's checkmark matches what is on screen.
+    private func syncSubtitleSelection() {
+        let subs = cachedTracks.filter { $0.mediaType == .subtitle }
+        let sid = viewController.getInt("sid")
+        let selected = subs.first { $0.trackID == Int32(sid) }
+        coordinator?.subtitleModel.updateInfos(subs, selectedID: selected?.subtitleID)
+    }
+
+    // MARK: Network byte counter (cache-speed integration)
+
+    private func accumulateCacheBytes() {
+        let now = Date()
+        if let last = lastCacheSampleAt {
+            let dt = now.timeIntervalSince(last)
+            if dt > 0, dt < 5 {
+                currentBytesRead += Int64(Double(viewController.getInt("cache-speed")) * dt)
+            }
+        }
+        lastCacheSampleAt = now
+    }
+}
+
+// MARK: - SwiftUI player view + coordinator
+
+public struct MPVPlayerView {
+    public private(set) var coordinator: Coordinator
+    public let url: URL
+    public let options: MPVOptions
+
+    public init(coordinator: Coordinator, url: URL, options: MPVOptions) {
+        self.coordinator = coordinator
+        self.url = url
+        self.options = options
+    }
+}
+
+extension MPVPlayerView: UIViewControllerRepresentable {
+    public func makeCoordinator() -> Coordinator {
+        coordinator
+    }
+
+    public func makeUIViewController(context: Context) -> MPVPlayerViewController {
+        context.coordinator.makeView(url: url, options: options)
+    }
+
+    public func updateUIViewController(_ uiViewController: MPVPlayerViewController, context: Context) {
+        if context.coordinator.playerLayer?.url != url {
+            _ = context.coordinator.makeView(url: url, options: options)
+        }
+    }
+
+    public static func dismantleUIViewController(_ uiViewController: MPVPlayerViewController, coordinator: Coordinator) {
+        coordinator.resetPlayer()
+    }
+
+    public func onStateChanged(_ handler: @escaping (MPVPlayerLayer, MPVPlayerState) -> Void) -> Self {
+        coordinator.onStateChanged = handler
+        return self
+    }
+
+    @MainActor
+    public final class Coordinator: ObservableObject {
+        public var state: MPVPlayerState {
+            playerLayer?.state ?? .initialized
+        }
+        public var subtitleModel = MPVSubtitleModel()
+        public var playerLayer: MPVPlayerLayer?
+        public var onPlay: ((TimeInterval, TimeInterval) -> Void)?
+        public var onStateChanged: ((MPVPlayerLayer, MPVPlayerState) -> Void)?
+
+        public init() {}
+
+        public func makeView(url: URL, options: MPVOptions) -> MPVPlayerViewController {
+            if let playerLayer {
+                if playerLayer.url == url {
+                    return playerLayer.viewController
+                }
+                playerLayer.set(url: url, options: options)
+                return playerLayer.viewController
+            }
+            let layer = MPVPlayerLayer(url: url, options: options, coordinator: self)
+            playerLayer = layer
+            return layer.viewController
+        }
+
+        public func resetPlayer() {
+            onStateChanged = nil
+            onPlay = nil
+            playerLayer?.shutdown()
+            playerLayer = nil
+            subtitleModel.selectedSubtitleInfo = nil
+        }
+    }
+}

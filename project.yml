@@ -4,9 +4,11 @@ options:
   deploymentTarget:
     iOS: "26.0"
 packages:
-  KSPlayer:
-    url: https://github.com/kingslay/KSPlayer
-    version: 2.3.4
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit
+    # Pinned by full commit revision: the 1.1.0-n9.0.2 tag carries a
+    # prerelease-style suffix, so SPM version requirements don't apply.
+    revision: 98c3453e252922e3136422da3fbb2e341ed9edc8
 targets:
   EmbyPlayer:
     type: application
@@ -14,8 +16,8 @@ targets:
     sources:
       - Sources
     dependencies:
-      - package: KSPlayer
-        product: KSPlayer
+      - package: MPVKit
+        product: MPVKit
     info:
       path: Sources/Info.plist
       properties:

@@ -3,9 +3,8 @@ import UIKit
 import AVFoundation
 import AVKit
 import MediaPlayer
-import KSPlayer
 
-/// Reference box for playback position, written by KSPlayer's onPlay callback
+/// Reference box for playback position, written by the engine's onPlay callback
 /// (which fires on the main actor from the layer delegate) and read by the
 /// progress timer / stop reporting.
 final class PlaybackProgressBox {
@@ -52,14 +51,14 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     let item: EmbyItem
 
-    @StateObject private var coordinator = KSVideoPlayer.Coordinator()
+    @StateObject private var coordinator = MPVPlayerView.Coordinator()
     @StateObject private var progress = PlaybackProgressBoxWrapper()
     private let progressTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
     private let statusTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     // Custom chrome state: every control is ours, rendered in liquid glass
-    // over the bare KSVideoPlayer (video only, no built-in toolbar).
-    @State private var playerState: KSPlayerState = .initialized
+    // over the bare MPVPlayerView (video only, no built-in toolbar).
+    @State private var playerState: MPVPlayerState = .initialized
     @State private var currentTime: Double = 0
     @State private var totalTime: Double = 0
     @State private var sliderValue: Double = 0
@@ -101,12 +100,12 @@ struct PlayerScreen: View {
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
     @State private var rate: Float = 1.0
-    @State private var audioTracks: [MediaPlayerTrack] = []
-    @State private var subtitleTracks: [MediaPlayerTrack] = []
-    @State private var subtitleInfos: [any SubtitleInfo] = []
+    @State private var audioTracks: [MPVPlayerTrack] = []
+    @State private var subtitleTracks: [MPVPlayerTrack] = []
+    @State private var subtitleInfos: [any MPVSubtitleInfo] = []
 
     // The subtitle menu's checkmark reads this mirror, set synchronously in
-    // the tap action: PlayerScreen does not observe SubtitleModel, so reading
+    // the tap action: PlayerScreen does not observe MPVSubtitleModel, so reading
     // the model at menu-build time showed the stale selection (his actual
     // bug — the subtitles themselves always rendered fine).
     @State private var selectedSubID: String?
@@ -121,19 +120,18 @@ struct PlayerScreen: View {
     init(item: EmbyItem) {
         self.item = item
         _currentItem = State(initialValue: item)
-        // Use the FFmpeg-based player as the primary engine so every container
-        // and codec (mkv, ass subtitles, ...) plays locally without transcoding.
-        KSOptions.firstPlayerType = KSMEPlayer.self
+        // Playback engine is mpv (MPVKit): every container and codec
+        // (mkv, ass subtitles, ...) plays locally without transcoding.
     }
 
-    private var options: KSOptions {
-        let o = KSOptions()
-        // Resume where the user left off; KSPlayer seeks inside the file itself.
+    private var options: MPVOptions {
+        let o = MPVOptions()
+        // Resume where the user left off; the engine seeks inside the
+        // file itself via mpv's "start" property.
         o.startPlayTime = Double(currentItem.resumeTicks) / 10_000_000
-        // Image-subtitle tracks only start decoding once selected; without
-        // this KSPlayer lets the reader run ahead, so a newly selected
-        // subtitle stays invisible for seconds. With it, selection re-seeks
-        // to the playhead and cues start right away (his lag report).
+        // Image-subtitle tracks only start decoding once selected.
+        // mpv renders them natively on selection, so cues appear right
+        // away; the flag is kept for parity with the old options shape.
         o.isSeekImageSubtitle = true
         return o
     }
@@ -152,9 +150,9 @@ struct PlayerScreen: View {
             // new view's makeView and kill the fresh player layer -
             // episode switches died silently that way (2026-11-29 log:
             // after the switch the player stayed nil). URL changes are
-            // handled by KSVideoPlayer.updateView -> makeView ->
-            // playerLayer.set(url:).
-            KSVideoPlayer(coordinator: coordinator,
+            // handled by MPVPlayerView.updateUIViewController ->
+            // makeView -> playerLayer.set(url:).
+            MPVPlayerView(coordinator: coordinator,
                           url: client.directStreamURL(currentItem),
                           options: options)
                 .onStateChanged { _, state in
@@ -1017,11 +1015,11 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
     }
 
-    private func selectSubtitle(_ info: any SubtitleInfo) {
+    private func selectSubtitle(_ info: any MPVSubtitleInfo) {
         coordinator.subtitleModel.selectedSubtitleInfo = info
         selectedSubID = info.subtitleID
-        PLog.add(.tracks, "subtitle selected name=\(info.name) isTrack=\(info is MediaPlayerTrack)")
-        if let track = info as? MediaPlayerTrack {
+        PLog.add(.tracks, "subtitle selected name=\(info.name) isTrack=\(info is MPVPlayerTrack)")
+        if let track = info as? MPVPlayerTrack {
             coordinator.playerLayer?.player.select(track: track)
         }
         pokeControls()
@@ -1517,7 +1515,7 @@ struct PlayerScreen: View {
         }
     }
 
-    private func stateName(_ s: KSPlayerState) -> String {
+    private func stateName(_ s: MPVPlayerState) -> String {
         switch s {
         case .initialized: return "initialized"
         case .preparing: return "preparing"
@@ -1699,10 +1697,11 @@ final class PlaybackProgressBoxWrapper: ObservableObject {
 }
 
 
-/// Renders the current subtitle parts from KSPlayer's subtitle model.
-/// The bare KSVideoPlayer has no subtitle rendering of its own (the full
-/// KSVideoPlayerView overlays a subtitle view); without this, selecting
-/// a subtitle track could never show anything.
+/// Renders the current subtitle parts from the engine's subtitle model.
+/// Since the mpv switch (v2.45) mpv renders subtitles natively (libass /
+/// bitmap), so the model never produces parts and this overlay draws
+/// nothing; it stays wired so the chrome layout is untouched, and the
+/// subtitle style settings reach mpv as sub-* properties instead.
 /// Single/double tap handling for the player surface: when
 /// double-tap seek is enabled the double tap must win over the
 /// single tap (exclusive composition), otherwise the single tap
@@ -1775,7 +1774,7 @@ struct SubtitleTextStyle: ViewModifier {
 }
 
 struct SubtitleOverlay: View {
-    @ObservedObject var model: SubtitleModel
+    @ObservedObject var model: MPVSubtitleModel
     var bottomPadding: CGFloat = 92
     @AppStorage("sub_font_size") private var fontSize: Double = 16
     @AppStorage("sub_bold") private var fontBold: Bool = true
