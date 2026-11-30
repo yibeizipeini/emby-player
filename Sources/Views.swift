@@ -140,13 +140,22 @@ struct HomeView: View {
     // 就解析定死（他 2026-11-30 定死：轮播只准用 TMDB 无字高清
     // 海报，没无字海报的作品根本不进轮播），HeroCell 只负责显示
     @State private var heroSlides: [(item: EmbyItem, posterURL: URL)] = []
+    // 轮播备图进行中：期间先占住轮播的 560 高，免得「继续观看」
+    // 顶到状态栏上、内容到齐后又整页跳一下（2026-11-30 他截图：
+    // 冷启动第一次打开先压住时钟、下面大片空白，过一会儿才好）
+    @State private var heroLoading = true
     // 首页导航统一走路径式：同类型同时注册 for: 与 item: 两种目的地
     // 时 item: 那套在他机上点了没反应（v2.43 轮播与继续观看实测），
     // 改成往路径里 append，与海报行的值式链接共用一个目的地
     @State private var homePath: [EmbyItem] = []
     @State private var errorText = ""
 
-    private let heroTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+    // 轮播自动播放任务（2026-11-30 优化时间逻辑，取代原来雷打不动
+    // 的 5 秒 Timer）：任何一次翻页（自动或手动）都重新计 5 秒，
+    // 手动滑完不会立刻被自动翻走；手指按住时暂停；页面被详情盖住
+    // 或 App 退后台时停，回来再继续
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var heroTimerTask: Task<Void, Never>?
 
     private var heroItems: [EmbyItem] { heroSlides.map(\.item) }
 
@@ -154,52 +163,104 @@ struct HomeView: View {
         NavigationStack(path: $homePath) {
             ZStack {
                 AppBackground()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        if !errorText.isEmpty {
-                            Text(errorText)
-                                .foregroundColor(.red)
-                                .font(.footnote)
-                                .padding(.horizontal)
-                        }
-                        if !heroItems.isEmpty {
-                            hero
-                        }
-                        rows
-                    }
-                    .padding(.bottom, 10)
+                // 轮播在场（或备图中、占位在场）时内容沉浸式顶到状态
+                // 栏下；轮播最终为空时不能忽略顶部安全区，否则第一
+                // 行会压到状态栏时钟上（2026-11-30 他截图反馈）
+                if heroSlides.isEmpty && !heroLoading {
+                    homeScroll
+                } else {
+                    homeScroll.ignoresSafeArea(edges: .top)
                 }
-                .ignoresSafeArea(edges: .top)
             }
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
 
             .toolbar(.hidden, for: .navigationBar)
-            .task { await load() }
-            .refreshable { await load() }
-            .onReceive(heroTimer) { _ in
-                guard heroItems.count > 1 else { return }
-                withAnimation {
-                    heroIndex = (heroIndex + 1) % heroItems.count
-                }
+            .onAppear { restartHeroAutoplay() }
+            .onDisappear { heroTimerTask?.cancel() }
+            .onChange(of: heroIndex) { restartHeroAutoplay() }
+            .onChange(of: heroSlides.count) { restartHeroAutoplay() }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active { restartHeroAutoplay() }
+                else { heroTimerTask?.cancel() }
             }
         }
     }
 
-    private var hero: some View {
-        TabView(selection: $heroIndex) {
-            ForEach(Array(heroSlides.enumerated()), id: \.element.item.id) { idx, slide in
-                // 轮播图点击进详情（他 2026-11-30 要求）：原来用
-                // NavigationLink 套在分页 TabView 里，点击常被分页手势
-                // 吞掉、点了没反应；改成点按手势 + 状态驱动导航
-                HeroCell(item: slide.item, posterURL: slide.posterURL)
-                    .contentShape(Rectangle())
-                    .onTapGesture { homePath.append(slide.item) }
-                    .tag(idx)
+    private func restartHeroAutoplay() {
+        heroTimerTask?.cancel()
+        heroTimerTask = nil
+        guard heroSlides.count > 1, scenePhase == .active else { return }
+        heroTimerTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { break }
+                withAnimation { heroIndex = (heroIndex + 1) % heroSlides.count }
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .always))
+    }
+
+    private var homeScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if !errorText.isEmpty {
+                    Text(errorText)
+                        .foregroundColor(.red)
+                        .font(.footnote)
+                        .padding(.horizontal)
+                }
+                if !heroItems.isEmpty {
+                    hero
+                } else if heroLoading {
+                    heroPlaceholder
+                }
+                rows
+            }
+            .padding(.bottom, 10)
+        }
+        .coordinateSpace(name: "homeScrollSpace")
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    // 备图期间的轮播占位：等高 560、只放一个转圈，不让下面的行
+    // 先顶上来再被轮播挤下去
+    private var heroPlaceholder: some View {
+        ZStack {
+            Color.clear
+            ProgressView().tint(Color(UIColor.label))
+        }
+        .frame(height: 560)
+    }
+
+    private var hero: some View {
+        // 拉伸头图（2026-11-30 他截图：下拉刷新时轮播上方露出一大
+        // 片空白、菊花悬在白片里，很难看）：下拉多少，轮播就往上
+        // 撑高多少，底边不动、图始终贴到屏幕顶，菊花落在图上
+        GeometryReader { geo in
+            let stretch = max(0, geo.frame(in: .named("homeScrollSpace")).minY)
+            TabView(selection: $heroIndex) {
+                ForEach(Array(heroSlides.enumerated()), id: \.element.item.id) { idx, slide in
+                    // 轮播图点击进详情（他 2026-11-30 要求）：原来用
+                    // NavigationLink 套在分页 TabView 里，点击常被分页手势
+                    // 吞掉、点了没反应；改成点按手势 + 状态驱动导航
+                    HeroCell(item: slide.item, posterURL: slide.posterURL)
+                        .contentShape(Rectangle())
+                        .onTapGesture { homePath.append(slide.item) }
+                        .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .always))
+            .frame(width: geo.size.width, height: 560 + stretch)
+            .offset(y: -stretch)
+            // 手指按住/拖动轮播时暂停自动播放，松手重新计 5 秒
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { _ in heroTimerTask?.cancel() }
+                    .onEnded { _ in restartHeroAutoplay() }
+            )
+        }
         .frame(height: 560)
     }
 
@@ -216,9 +277,12 @@ struct HomeView: View {
     }
 
     private func load() async {
+        heroLoading = true
         resume = (try? await client.fetchResume()) ?? []
         latest = (try? await client.fetchLatest(types: "Movie,Series")) ?? []
-        await prepareHero()
+        // 轮播备图与分类行并行（原来串行：分类行要等轮播把 TMDB
+        // 查完才开始，冷启动下面大片空白很久）；备完图先撤占位
+        let heroTask = Task { await prepareHero(); heroLoading = false }
         // 服务器分类：按服务器里的顺序逐个取最新入库；非影视库（音乐、
         // 照片、播放列表、收藏、直播等）跳过，取不到内容的库也不出
         let nonVideo: Set<String> = ["music", "musicvideos", "photos", "playlists",
@@ -230,6 +294,7 @@ struct HomeView: View {
             if !items.isEmpty { rows.append((v, items)) }
         }
         libraryRows = rows
+        await heroTask.value
         if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty {
             errorText = "加载失败或媒体库为空，下拉重试"
         } else {
@@ -238,20 +303,40 @@ struct HomeView: View {
     }
 
     /// 轮播备图（他 2026-11-30 定死：只准 TMDB 无字高清海报）：
-    /// 随机池放大到 20 部，逐部解析无字海报，合格满 5 部即止；
+    /// 随机池放大到 30 部，并发解析无字海报，合格的洗牌后挑 5 部
+    /// （尽量避开上一轮露过脸的，见函数尾）；
     /// 池用完不足 5 就有几部算几部。随机整体失败/为空时用 latest
     /// 当候选兜底，但兜底作品同样必须过无字海报这一关——没有
     /// 无字海报的作品宁可不进轮播，也不许带字/服务器图凑数
     private func prepareHero() async {
-        let random = (try? await client.fetchRandom(limit: 20)) ?? []
+        let random = (try? await client.fetchRandom(limit: 30)) ?? []
         let candidates = random.isEmpty ? latest : random
-        var slides: [(item: EmbyItem, posterURL: URL)] = []
-        for item in candidates {
-            if slides.count >= 5 { break }
-            if let u = await TMDBClient.shared.fetchTextlessPosterURL(for: item) {
-                slides.append((item: item, posterURL: u))
+        // 20 部候选的无字海报改并发查 TMDB（原来逐部串行，冷启动
+        // 备图要等很久）；结果按候选原顺序取前 5 个合格的
+        let urls: [URL?] = await withTaskGroup(of: (Int, URL?).self) { group in
+            for (i, item) in candidates.enumerated() {
+                group.addTask { (i, await TMDBClient.shared.fetchTextlessPosterURL(for: item)) }
             }
+            var out: [URL?] = Array(repeating: nil, count: candidates.count)
+            for await (i, u) in group { out[i] = u }
+            return out
         }
+        // 合格的先全收下，再洗牌挑 5 部、尽量避开上一轮那几部
+        // （他 2026-11-30 反馈：下拉刷新轮播还是老几部——服务器的
+        // Random 排序偏黏，原来又按池子顺序取前 5，TMDB 图全的
+        // 那几部总是赢；现在记下上轮 ID 存 UserDefaults，新的一轮
+        // 优先上没露过脸的，不够数才拿老面孔补）
+        var qualified: [(item: EmbyItem, posterURL: URL)] = []
+        for (item, u) in zip(candidates, urls) {
+            if let u { qualified.append((item: item, posterURL: u)) }
+        }
+        let lastIDs = Set(UserDefaults.standard.stringArray(forKey: "home_hero_last_ids") ?? [])
+        var fresh = qualified.filter { !lastIDs.contains($0.item.Id) }
+        var repeats = qualified.filter { lastIDs.contains($0.item.Id) }
+        fresh.shuffle()
+        repeats.shuffle()
+        let slides = Array((fresh + repeats).prefix(5))
+        UserDefaults.standard.set(slides.map(\.item.Id), forKey: "home_hero_last_ids")
         heroSlides = slides
         heroIndex = 0
     }

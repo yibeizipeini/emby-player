@@ -1920,7 +1920,7 @@ struct SystemColorPicker: UIViewControllerRepresentable {
         init(parent: SystemColorPicker) { self.parent = parent }
 
         func colorPickerViewController(_ vc: UIColorPickerViewController,
-                                       didSelectColor color: UIColor,
+                                       didSelect color: UIColor,
                                        continuously: Bool) {
             parent.color.wrappedValue = Color(uiColor: color)
         }
