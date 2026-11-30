@@ -136,7 +136,10 @@ struct HomeView: View {
     // 不再用写死的「最新电影 / 最新剧集 / 热门推荐」
     @State private var libraryRows: [(view: EmbyItem, items: [EmbyItem])] = []
     @State private var heroIndex = 0
-    @State private var pushedItem: EmbyItem?
+    // 首页导航统一走路径式：同类型同时注册 for: 与 item: 两种目的地
+    // 时 item: 那套在他机上点了没反应（v2.43 轮播与继续观看实测），
+    // 改成往路径里 append，与海报行的值式链接共用一个目的地
+    @State private var homePath: [EmbyItem] = []
     @State private var errorText = ""
 
     private let heroTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
@@ -147,7 +150,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $homePath) {
             ZStack {
                 AppBackground()
                 ScrollView {
@@ -170,9 +173,7 @@ struct HomeView: View {
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
-            .navigationDestination(item: $pushedItem) { item in
-                ItemDestination(item: item)
-            }
+
             .toolbar(.hidden, for: .navigationBar)
             .task { await load() }
             .refreshable { await load() }
@@ -193,7 +194,7 @@ struct HomeView: View {
                 // 吞掉、点了没反应；改成点按手势 + 状态驱动导航
                 HeroCell(item: item)
                     .contentShape(Rectangle())
-                    .onTapGesture { pushedItem = item }
+                    .onTapGesture { homePath.append(item) }
                     .tag(idx)
             }
         }
@@ -204,7 +205,7 @@ struct HomeView: View {
     @ViewBuilder
     private var rows: some View {
         if !resume.isEmpty {
-            WideRow(title: "继续观看", items: resume) { pushedItem = $0 }
+            WideRow(title: "继续观看", items: resume) { homePath.append($0) }
         }
         ForEach(libraryRows, id: \.view.Id) { row in
             PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name) {
@@ -339,6 +340,8 @@ struct HeroCell: View {
             .overlay {
             VStack(spacing: 10) {
                 Spacer()
+                // Logo 始终叠加（他 2026-11-30 明确不许去掉自己的 Logo）；
+                // 防双 Logo 靠图源解决：轮播海报优先取 TMDB 无字版
                 TitleLogoView(logoURL: logoURL, title: item.Name, height: 76, centered: true)
                 metaLine
                 if let ov = item.Overview, !ov.isEmpty {
@@ -363,7 +366,7 @@ struct HeroCell: View {
             if logoURL == nil {
                 logoURL = await TMDBClient.shared.fetchLogoURL(for: item)
             }
-            posterURL = await TMDBClient.shared.fetchPosterURL(for: item)
+            posterURL = await TMDBClient.shared.fetchPosterURL(for: item, size: "original", textless: true)
                 ?? client.imageURL(item, maxHeight: 900)
         }
     }
@@ -734,6 +737,7 @@ struct DetailView: View {
     @State private var people: [EmbyPerson] = []
     @State private var selectedSeason: Int?
     @State private var overviewExpanded = false
+    @State private var selectedPerson: EmbyPerson?
     @State private var playItem: EmbyItem?
     @State private var logoURL: URL?
     @State private var isFavorite = false
@@ -789,6 +793,9 @@ struct DetailView: View {
         .fullScreenCover(item: $playItem) { p in
             PlayerScreen(item: p)
         }
+        .sheet(item: $selectedPerson) { person in
+            PersonView(person: person)
+        }
         .fullScreenCover(item: $webTrailer) { target in
             TrailerPlayerView(target: target)
         }
@@ -839,9 +846,10 @@ struct DetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 40)
             }
-            // 顶部图原为 16:9（约 221pt 高），他 2026-11-30 说太小、
-            // 要往下扩充一点：改 3:2（约 262pt），图 scaledToFill 多裁一点
-            .aspectRatio(3.0 / 2.0, contentMode: .fit)
+            // 顶部图曾按他要求从 16:9 扩到 3:2，但主体偏右的剧照被
+            // 裁得更狠、半张脸出框（他 2026-11-30 截图说改得不像样子），
+            // 改回 16:9 的已知良好状态
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
             if !metaLine.isEmpty {
                 Text(metaLine)
                     .font(.subheadline)
@@ -1167,7 +1175,10 @@ struct DetailView: View {
                 // 原阈值 110 会让 65~110 字的简介被截断却没有展开入口
                 // （他 2026-11-30 在单剧集页遇到），点文字展开也无从触发
                 let collapsible = ov.count > 64
-                ZStack(alignment: .bottom) {
+                // 点文字展开：原先用 ZStack+onTapGesture，他实测单集页
+                // 点了展不开（渐隐遮罩会吃掉下半截的点击命中）。改成
+                // Button 包文字——滚动页里按钮的命中最可靠，与遮罩无关
+                let overviewText = ZStack(alignment: .bottom) {
                     Text(ov)
                         .font(.subheadline)
                         .foregroundStyle(Color(UIColor.label).opacity(0.92))
@@ -1186,13 +1197,19 @@ struct DetailView: View {
                             ], startPoint: .top, endPoint: .bottom)
                         )
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    if collapsible {
+                if collapsible {
+                    Button {
                         withAnimation(.easeInOut(duration: 0.25)) {
                             overviewExpanded.toggle()
                         }
+                    } label: {
+                        overviewText
                     }
+                    .buttonStyle(.plain)
+                } else {
+                    overviewText
                 }
                 if collapsible {
                     // 展开/收起按钮靠右（他 2026-11-30 要求）
@@ -1260,7 +1277,13 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(cast) { person in
-                            PersonCell(person: person)
+                            // 点头像看演员资料（他 2026-11-30 要求）
+                            Button {
+                                selectedPerson = person
+                            } label: {
+                                PersonCell(person: person)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1562,6 +1585,158 @@ struct PersonCell: View {
                     .font(.title2)
                     .foregroundColor(Color(UIColor.label).opacity(0.5))
             )
+    }
+}
+
+// MARK: - Person detail (actor profile + filmography, his 2026-11-30 ask)
+
+struct PersonView: View {
+    @EnvironmentObject var client: EmbyClient
+    @Environment(\.dismiss) private var dismiss
+    let person: EmbyPerson
+    @State private var info: EmbyItem?
+    @State private var works: [EmbyItem] = []
+    @State private var loaded = false
+
+    private var movies: [EmbyItem] { works.filter { $0.type == "Movie" } }
+    private var seriesList: [EmbyItem] { works.filter { $0.type == "Series" } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    if let bio = info?.Overview, !bio.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("简介").font(.headline)
+                                .foregroundStyle(Color(UIColor.label))
+                            Text(bio)
+                                .font(.subheadline)
+                                .foregroundStyle(Color(UIColor.label).opacity(0.92))
+                                .lineSpacing(4)
+                        }
+                    }
+                    worksRow(title: "电影", items: movies)
+                    worksRow(title: "电视剧", items: seriesList)
+                    if loaded && info?.Overview == nil && works.isEmpty {
+                        Text("服务器里暂无这位演员的更多资料")
+                            .font(.subheadline)
+                            .foregroundColor(Color(UIColor.label).opacity(0.5))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+            }
+            .navigationTitle(person.Name ?? "演员资料")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .navigationDestination(for: EmbyItem.self) { item in
+                ItemDestination(item: item)
+            }
+        }
+        .task { await load() }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 16) {
+            Group {
+                if let url = client.personImageURL(person) ?? person.remoteImageURL.flatMap(URL.init(string:)) {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFill()
+                        } else {
+                            avatarPlaceholder
+                        }
+                    }
+                } else {
+                    avatarPlaceholder
+                }
+            }
+            .frame(width: 92, height: 92)
+            .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 6) {
+                Text(person.Name ?? "")
+                    .font(.title3).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                if let roleLine, !roleLine.isEmpty {
+                    Text(roleLine)
+                        .font(.subheadline)
+                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                }
+                if let metaLine, !metaLine.isEmpty {
+                    Text(metaLine)
+                        .font(.footnote)
+                        .foregroundColor(Color(UIColor.label).opacity(0.6))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var avatarPlaceholder: some View {
+        Circle()
+            .fill(Color(UIColor.label).opacity(0.12))
+            .overlay(
+                Text(String((person.Name ?? "?").prefix(1)))
+                    .font(.largeTitle)
+                    .foregroundColor(Color(UIColor.label).opacity(0.5))
+            )
+    }
+
+    private var roleLine: String? {
+        if person.type == "Director" { return "导演" }
+        if person.type == "GuestStar" { return "客串" }
+        if let r = person.Role, !r.isEmpty { return "饰 \(r)" }
+        return person.type
+    }
+
+    private var metaLine: String? {
+        var parts: [String] = []
+        if let raw = info?.PremiereDate, raw.count >= 10 {
+            let comps = raw.prefix(10).split(separator: "-")
+            if comps.count == 3, let y = Int(comps[0]), let m = Int(comps[1]), let d = Int(comps[2]) {
+                parts.append("\(y)年\(m)月\(d)日出生")
+            }
+        }
+        if let place = info?.ProductionLocations?.first, !place.isEmpty {
+            parts.append(place)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func worksRow(title: String, items: [EmbyItem]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.headline)
+                    .foregroundStyle(Color(UIColor.label))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(items) { item in
+                            NavigationLink(value: item) {
+                                PosterCell(item: item)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        if let name = person.Name, !name.isEmpty {
+            info = await client.fetchPersonInfo(name: name)
+        }
+        let pid = person.Id ?? info?.Id
+        if let pid {
+            works = await client.fetchPersonWorks(personId: pid)
+        }
+        loaded = true
     }
 }
 
@@ -2088,7 +2263,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.43")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.44")
                     }
                     .glassCard(cornerRadius: 14)
 

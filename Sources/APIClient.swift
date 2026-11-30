@@ -407,6 +407,25 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
+    /// 演员资料（他 2026-11-30 要求点演员头像看资料）：按名字取
+    /// 服务器里的人物条目，Overview 是简介，PremiereDate 是出生日期
+    func fetchPersonInfo(name: String) async -> EmbyItem? {
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let req = makeRequest(path: "/Persons/\(enc)")
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        return try? JSONDecoder().decode(EmbyItem.self, from: data)
+    }
+
+    /// 演员参演作品：按 PersonIds 全库检索，只取电影与剧集，
+    /// 按首播日期倒序（新的在前）
+    func fetchPersonWorks(personId: String) async -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?PersonIds=\(personId)&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview&SortBy=PremiereDate&SortOrder=Descending&EnableUserData=true&Limit=100"
+        let req = makeRequest(path: path)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let result = try? JSONDecoder().decode(ItemsResult.self, from: data) else { return [] }
+        return result.Items
+    }
+
     func fetchEpisodes(seriesId: String) async throws -> [EmbyItem] {
         let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=Overview&EnableUserData=true"
         let req = makeRequest(path: path)
@@ -608,8 +627,12 @@ actor TMDBClient {
 
     /// 海报从 TMDB 拉（他 2026-11-30 定：服务器里没有元数据图，首页
     /// 海报直接从 TMDB 取）：按片名+年份匹配，中文海报优先、其次最宽的
-    func fetchPosterURL(for item: EmbyItem) async -> URL? {
-        if let hit = posterCache[item.Id] { return hit }
+    /// size 默认 w500（小海报卡够用）；首页轮播大图传 original，
+    /// w500 在大屏上糊（他 2026-11-30 指出不清晰）
+    /// textless=true 时优先选无字海报（TMDB 里语言字段为空的那批），
+    /// 轮播用它配 App 自己的 Logo，不和海报自带片名打架（他 2026-11-30 提醒）
+    func fetchPosterURL(for item: EmbyItem, size: String = "w500", textless: Bool = false) async -> URL? {
+        if let hit = posterCache[item.Id + "|" + size + "|" + (textless ? "t" : "x")] { return hit }
         guard !apiKey.isEmpty else { return nil }
         guard item.type == "Movie" || item.type == "Series" else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
@@ -629,10 +652,11 @@ actor TMDBClient {
             }
         }
         let zh = posters.filter { ($0["iso_639_1"] as? String) == "zh" }
-        let chosen = widest(zh) ?? widest(posters)
+        let textlessList = posters.filter { ($0["iso_639_1"] as? String) == nil }
+        let chosen = (textless ? widest(textlessList) : nil) ?? widest(zh) ?? widest(posters)
         guard let path = chosen?["file_path"] as? String,
-              let u = URL(string: "https://image.tmdb.org/t/p/w500" + path) else { return nil }
-        posterCache[item.Id] = u
+              let u = URL(string: "https://image.tmdb.org/t/p/\(size)" + path) else { return nil }
+        posterCache[item.Id + "|" + size + "|" + (textless ? "t" : "x")] = u
         return u
     }
 
