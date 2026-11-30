@@ -593,7 +593,7 @@ struct PlayerScreen: View {
                         showOverview = true
                     }
                 }
-                .frame(width: min(geo.size.width - 32, 400))
+                .frame(width: min(geo.size.width - 32, 280))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
@@ -780,10 +780,9 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: geo.size.height * 0.6 - 64)
                 }
-                .frame(width: min(geo.size.width - 32, 400))
-                .frame(maxHeight: geo.size.height * 0.6)
+                .frame(width: min(geo.size.width - 32, 280))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
@@ -854,12 +853,11 @@ struct PlayerScreen: View {
                         }
                         .padding(.horizontal, 10)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: geo.size.height * 0.6 - 64)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 10)
-                .frame(width: min(geo.size.width - 32, 400))
-                .frame(maxHeight: geo.size.height * 0.6)
+                .frame(width: min(geo.size.width - 32, 280))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
@@ -968,9 +966,8 @@ struct PlayerScreen: View {
                     .padding(.bottom, 12)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: geo.size.height * 0.88 - 64)
                 .frame(width: min(geo.size.width - 32, 400))
-                .frame(maxHeight: geo.size.height * 0.6)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
@@ -1342,11 +1339,10 @@ struct PlayerScreen: View {
                             }
                             .padding(.bottom, 18)
                         }
-                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxHeight: geo.size.height * 0.88 - 64)
                     }
                 }
                 .frame(width: min(geo.size.width - 32, 400))
-                .frame(maxHeight: geo.size.height * 0.6)
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
