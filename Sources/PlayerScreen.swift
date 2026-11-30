@@ -21,11 +21,19 @@ final class PlaybackProgressBox {
 enum PLog {
     private static let key = "player_debug_log"
 
-    static func add(_ msg: String) {
+    enum Cat: String {
+        case player = "PLAYER"
+        case ui = "UI"
+        case gesture = "GESTURE"
+        case tracks = "TRACKS"
+        case episodes = "EPISODES"
+    }
+
+    static func add(_ cat: Cat, _ msg: String) {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
         var old = UserDefaults.standard.string(forKey: key) ?? ""
-        old += "[\(f.string(from: Date()))] \(msg)\n"
+        old += "[\(f.string(from: Date()))] [\(cat.rawValue)] \(msg)\n"
         if old.count > 60_000 { old = String(old.suffix(60_000)) }
         UserDefaults.standard.set(old, forKey: key)
     }
@@ -151,7 +159,7 @@ struct PlayerScreen: View {
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
-                    PLog.add("播放器状态 \(stateZH(state))")
+                    PLog.add(.player, "state=\(stateName(state))")
                     if state == .readyToPlay {
                         reloadTracks()
                         reloadTracksSoon()
@@ -168,7 +176,7 @@ struct PlayerScreen: View {
                 .contentShape(Rectangle())
                 .modifier(PlayerTapGestures(
                     doubleTapEnabled: gestureDoubleTap,
-                    onSingle: { PLog.add("点击到达手势层"); toggleControls() },
+                    onSingle: { PLog.add(.gesture, "tap reached gesture layer"); toggleControls() },
                     onDouble: { loc in doubleTapSeek(location: loc) }
                 ))
                 .gesture(playerDragGesture)
@@ -233,25 +241,25 @@ struct PlayerScreen: View {
                 episodePanel
                     .transition(.opacity)
                     .zIndex(10)
-                    .onAppear { PLog.add("选集面板已显示") }
+                    .onAppear { PLog.add(.episodes, "episode panel shown") }
             }
             if showSubtitles {
                 subtitlePanel
                     .transition(.opacity)
                     .zIndex(10)
-                    .onAppear { PLog.add("字幕面板已显示") }
+                    .onAppear { PLog.add(.tracks, "subtitle panel shown") }
             }
             if showSubtitleSettings {
                 subtitleSettingsPanel
                     .transition(.opacity)
                     .zIndex(11)
-                    .onAppear { PLog.add("字幕设置面板已显示") }
+                    .onAppear { PLog.add(.tracks, "subtitle settings panel shown") }
             }
             if showMore {
                 morePanel
                     .transition(.opacity)
                     .zIndex(11)
-                    .onAppear { PLog.add("更多面板已显示") }
+                    .onAppear { PLog.add(.ui, "more panel shown") }
             }
         }
         .task(id: controlsGeneration) {
@@ -263,16 +271,16 @@ struct PlayerScreen: View {
             do {
                 try await Task.sleep(nanoseconds: 4_000_000_000)
             } catch {
-                PLog.add("自动隐藏计时被取消（不隐藏）")
+                PLog.add(.ui, "auto-hide timer cancelled, controls stay visible")
                 return
             }
             if isPlaying && !isSeeking && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore {
-                PLog.add("自动隐藏计时到点，隐藏控件")
+                PLog.add(.ui, "auto-hide fired, controls hidden")
                 withAnimation { showControls = false }
             }
         }
         .onAppear {
-            PLog.add("进入播放页 条目=\(currentItem.Id) 类型=\(typeZH(currentItem.type))")
+            PLog.add(.player, "enter player item=\(currentItem.Id) type=\(currentItem.type)")
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
@@ -318,7 +326,7 @@ struct PlayerScreen: View {
                 ZStack {
                     HStack(alignment: .top, spacing: 10) {
                         Button {
-                            PLog.add("按关闭按钮，退出播放")
+                            PLog.add(.ui, "close button tapped, exiting player")
                             dismiss()
                             reportStopped()
                         } label: {
@@ -490,7 +498,7 @@ struct PlayerScreen: View {
     }
 
     private func openMore() {
-        PLog.add("打开更多面板")
+        PLog.add(.ui, "open more panel")
         pokeControls()
         withAnimation(.easeOut(duration: 0.2)) { showMore = true }
     }
@@ -613,7 +621,7 @@ struct PlayerScreen: View {
         Button {
             scaleMode = (scaleMode + 1) % 3
             applyScaleMode()
-            PLog.add("画面模式切换=\(scaleMode)")
+            PLog.add(.player, "scale mode changed=\(scaleMode)")
             pokeControls()
         } label: {
             Image(systemName: scaleIcon)
@@ -770,7 +778,7 @@ struct PlayerScreen: View {
                             subtitleRow(title: "关闭字幕", icon: nil, selected: selectedSubID == nil) {
                                 coordinator.subtitleModel.selectedSubtitleInfo = nil
                                 selectedSubID = nil
-                                PLog.add("关闭字幕")
+                                PLog.add(.tracks, "subtitles turned off")
                                 closeSubtitles()
                                 pokeControls()
                             }
@@ -1012,7 +1020,7 @@ struct PlayerScreen: View {
     private func selectSubtitle(_ info: any SubtitleInfo) {
         coordinator.subtitleModel.selectedSubtitleInfo = info
         selectedSubID = info.subtitleID
-        PLog.add("选择字幕 \(info.name) 可转轨道=\(info is MediaPlayerTrack)")
+        PLog.add(.tracks, "subtitle selected name=\(info.name) isTrack=\(info is MediaPlayerTrack)")
         if let track = info as? MediaPlayerTrack {
             coordinator.playerLayer?.player.select(track: track)
         }
@@ -1020,7 +1028,7 @@ struct PlayerScreen: View {
     }
 
     private func openSubtitles() {
-        PLog.add("打开字幕面板")
+        PLog.add(.tracks, "open subtitle panel")
         // Re-sync the checkmark from the player model at open time so
         // the panel always shows the track that is actually live.
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
@@ -1034,7 +1042,7 @@ struct PlayerScreen: View {
     }
 
     private func openSubtitleSettings() {
-        PLog.add("打开字幕设置")
+        PLog.add(.tracks, "open subtitle settings")
         pokeControls()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation(.easeOut(duration: 0.2)) {
@@ -1057,7 +1065,7 @@ struct PlayerScreen: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation(.easeOut(duration: 0.2)) { showEpisodes = true }
         }
-        PLog.add("打开选集 type=\(currentItem.type) seriesId=\(currentItem.SeriesId ?? "nil") 已有=\(episodes.count)")
+        PLog.add(.episodes, "open episode picker type=\(currentItem.type) seriesId=\(currentItem.SeriesId ?? "nil") cached=\(episodes.count)")
         loadEpisodesIfNeeded()
     }
 
@@ -1075,16 +1083,16 @@ struct PlayerScreen: View {
                 }
                 guard let sid else {
                     episodesError = "这集没有剧集信息"
-                    PLog.add("选集加载失败 无SeriesId")
+                    PLog.add(.episodes, "episode load failed: no SeriesId")
                     return
                 }
                 let eps = try await client.fetchEpisodes(seriesId: sid)
                 episodes = eps
                 episodesSeriesId = sid
-                PLog.add("选集加载完成 \(eps.count) 集")
+                PLog.add(.episodes, "episode load finished count=\(eps.count)")
             } catch {
                 episodesError = "加载失败，点重试"
-                PLog.add("选集加载出错 \(error.localizedDescription)")
+                PLog.add(.episodes, "episode load error \(error.localizedDescription)")
             }
         }
     }
@@ -1270,7 +1278,7 @@ struct PlayerScreen: View {
     }
 
     private func closeEpisodePanel() {
-        PLog.add("关闭选集面板")
+        PLog.add(.episodes, "episode panel closed")
         withAnimation(.easeInOut(duration: 0.25)) { showEpisodes = false }
         pokeControls()
     }
@@ -1278,7 +1286,7 @@ struct PlayerScreen: View {
     private func switchEpisode(_ ep: EmbyItem) {
         closeEpisodePanel()
         guard ep.Id != currentItem.Id else { return }
-        PLog.add("选集切换 \(currentItem.Id) -> \(ep.Id) \(ep.Name)")
+        PLog.add(.episodes, "episode switch \(currentItem.Id) -> \(ep.Id) \(ep.Name)")
         // Report the old episode's stop BEFORE currentItem changes:
         // reportStopped reads currentItem.
         reportStopped()
@@ -1383,7 +1391,7 @@ struct PlayerScreen: View {
     private func doubleTapSeek(location: CGPoint) {
         let w = max(UIScreen.main.bounds.width, 1)
         let delta: Double = location.x > w / 2 ? 15 : -15
-        PLog.add("手势：双击\(delta > 0 ? "快进" : "快退")")
+        PLog.add(.gesture, "double tap \(delta > 0 ? "seek forward" : "seek back")")
         let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
         seek(to: target)
         gestureSeekTarget = target
@@ -1406,10 +1414,10 @@ struct PlayerScreen: View {
                     if abs(dx) > abs(dy), gestureSwipeSeek {
                         dragKind = 1
                         dragStartTime = sliderValue
-                        PLog.add("手势：横滑快进快退")
+                        PLog.add(.gesture, "horizontal swipe seek")
                     } else if abs(dy) > abs(dx), gestureSideAdjust {
                         dragKind = 2
-                        PLog.add("手势：侧滑调节")
+                        PLog.add(.gesture, "side swipe adjust")
                         dragIsBrightness = v.startLocation.x < w / 2
                         dragStartLevel = dragIsBrightness
                             ? UIScreen.main.brightness
@@ -1462,7 +1470,7 @@ struct PlayerScreen: View {
     }
 
     private func togglePlay() {
-        PLog.add("按播放/暂停 isPlaying=\(isPlaying) isEnded=\(isEnded)")
+        PLog.add(.ui, "play/pause tapped isPlaying=\(isPlaying) isEnded=\(isEnded)")
         if isEnded {
             seek(to: 0)
             coordinator.playerLayer?.play()
@@ -1479,14 +1487,14 @@ struct PlayerScreen: View {
     }
 
     private func toggleControls() {
-        PLog.add("toggleControls showControls=\(showControls) isPlaying=\(isPlaying)")
+        PLog.add(.ui, "toggleControls showControls=\(showControls) isPlaying=\(isPlaying)")
         // Pure toggle: the old version refused to hide unless playing,
         // so taps while paused/buffering (or after a dead episode
         // switch) only ever showed the controls - his report of
         // "tap the blank area and the controls won't hide".
         if showControls {
             withAnimation { showControls = false }
-            PLog.add("控件隐藏")
+            PLog.add(.ui, "controls hidden")
         } else {
             pokeControls()
         }
@@ -1504,37 +1512,28 @@ struct PlayerScreen: View {
         let now = Date()
         if now.timeIntervalSince(lastPokeAt) >= 0.25 {
             lastPokeAt = now
-            PLog.add("pokeControls 控件显示")
+            PLog.add(.ui, "pokeControls, controls shown")
             controlsGeneration += 1
         }
     }
 
-    private func typeZH(_ t: String) -> String {
-        switch t {
-        case "Movie": return "电影"
-        case "Episode": return "剧集单集"
-        case "Series": return "剧集"
-        default: return t
-        }
-    }
-
-    private func stateZH(_ s: KSPlayerState) -> String {
+    private func stateName(_ s: KSPlayerState) -> String {
         switch s {
-        case .initialized: return "初始化"
-        case .preparing: return "准备中"
-        case .readyToPlay: return "可以播放"
-        case .buffering: return "缓冲中"
-        case .bufferFinished: return "缓冲完成"
-        case .paused: return "已暂停"
-        case .playedToTheEnd: return "播放结束"
-        case .error: return "播放出错"
+        case .initialized: return "initialized"
+        case .preparing: return "preparing"
+        case .readyToPlay: return "readyToPlay"
+        case .buffering: return "buffering"
+        case .bufferFinished: return "bufferFinished"
+        case .paused: return "paused"
+        case .playedToTheEnd: return "playedToTheEnd"
+        case .error: return "error"
         default: return "\(s)"
         }
     }
 
     private func reloadTracks() {
         guard let player = coordinator.playerLayer?.player else {
-            PLog.add("轨道刷新跳过：player 为空")
+            PLog.add(.tracks, "track refresh skipped: player is nil")
             return
         }
         let ns = player.naturalSize
@@ -1554,7 +1553,7 @@ struct PlayerScreen: View {
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
-        PLog.add("轨道刷新 音轨=\(audioTracks.count) 字幕轨=\(subtitleTracks.count) 字幕信息=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+        PLog.add(.tracks, "tracks refreshed audio=\(audioTracks.count) subtitleTracks=\(subtitleTracks.count) subtitleInfos=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
     }
 
     private func reloadTracksSoon() {
@@ -1678,7 +1677,7 @@ struct PlayerScreen: View {
             reloadTracks()
         }
         let sel = coordinator.subtitleModel.selectedSubtitleInfo
-        PLog.add("字幕状态 选中=\(sel?.name ?? "无") 当前句数=\(coordinator.subtitleModel.parts.count)")
+        PLog.add(.tracks, "subtitle state selected=\(sel?.name ?? "none") cues=\(coordinator.subtitleModel.parts.count)")
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,

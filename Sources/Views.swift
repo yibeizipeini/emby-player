@@ -390,7 +390,11 @@ struct WideRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
-                        NavigationLink(value: item) {
+                        // 值式 NavigationLink 在这一行点不动（他 2026-11-30
+                        // 实测继续观看点了完全没反应），改直达式链接
+                        NavigationLink {
+                            ItemDestination(item: item)
+                        } label: {
                             WideCard(item: item)
                         }
                         .buttonStyle(.plain)
@@ -407,11 +411,14 @@ struct WideRow: View {
 struct WideCard: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
+    // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
+    // TMDB 没有才退回服务器图
+    @State private var tmdbImage: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottomLeading) {
-                if let url = client.backdropURL(item, maxWidth: 640) {
+                if let url = tmdbImage ?? client.backdropURL(item, maxWidth: 640) {
                     AsyncImage(url: url) { phase in
                         if let img = phase.image {
                             img.resizable().scaledToFill()
@@ -433,18 +440,25 @@ struct WideCard: View {
                     .frame(height: 4)
                 }
             }
-            .frame(width: 300, height: 169)
+            .frame(width: 240, height: 135)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             Text(item.SeriesName ?? item.Name)
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
                 .lineLimit(1)
-                .frame(width: 300, alignment: .leading)
+                .frame(width: 240, alignment: .leading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundColor(Color(UIColor.label).opacity(0.6))
                 .lineLimit(1)
-                .frame(width: 300, alignment: .leading)
+                .frame(width: 240, alignment: .leading)
+        }
+        .task(id: item.Id) {
+            if item.type == "Episode" {
+                tmdbImage = await TMDBClient.shared.fetchEpisodeStillURL(for: item)
+            } else {
+                tmdbImage = await TMDBClient.shared.fetchBackdropURL(for: item, size: "w780")
+            }
         }
     }
 
@@ -592,11 +606,14 @@ struct LibraryView: View {
 struct PosterCell: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
+    // 海报优先 TMDB（他 2026-11-30 定：服务器没有元数据图），
+    // TMDB 没匹配到才退回服务器图
+    @State private var tmdbPoster: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
-                if let url = client.imageURL(item) {
+                if let url = tmdbPoster ?? client.imageURL(item) {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let img):
@@ -632,6 +649,9 @@ struct PosterCell: View {
             if let y = item.ProductionYear {
                 Text(String(y)).font(.caption2).foregroundColor(Color(UIColor.label).opacity(0.65))
             }
+        }
+        .task(id: item.Id) {
+            tmdbPoster = await TMDBClient.shared.fetchPosterURL(for: item)
         }
     }
 }
@@ -729,7 +749,6 @@ struct DetailView: View {
                         trailersBlock
                         stillsBlock
                         castBlock
-                        resourceBlock
                     }
                     .padding(.horizontal)
                     .padding(.top, 18)
@@ -800,12 +819,12 @@ struct DetailView: View {
                         .init(color: .clear, location: 1.0)
                     ], startPoint: .top, endPoint: .bottom)
                 )
-                // Logo 抬到渐隐区之上（底边距加大），免得白色字标下半截
-                // 压在已化开的浅色背景上看不清
+                // Logo 位置：最初抬到 64 避开渐隐区，他 2026-11-30 说再
+                // 下调一点，改 40（下半截会轻微压到渐隐上沿）
                 TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 64)
+                    .padding(.bottom, 40)
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             if !metaLine.isEmpty {
@@ -1265,217 +1284,18 @@ struct DetailView: View {
                         }
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(shownEpisodes) { ep in
-                            Button {
-                                playItem = ep
-                            } label: {
-                                EpisodeCard(episode: ep)
-                            }
-                            .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(shownEpisodes) { ep in
+                        Button {
+                            playItem = ep
+                        } label: {
+                            EpisodeRow(episode: ep)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
-    }
-
-    // MARK: resource availability + media source details
-
-    @ViewBuilder
-    private var resourceBlock: some View {
-        let sources = current.MediaSources ?? []
-        if !sources.isEmpty || !isSeries {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("资源详情")
-                        .font(.headline)
-                        .foregroundStyle(Color(UIColor.label))
-                    Spacer()
-                    if sources.isEmpty {
-                        Text("暂无资源")
-                            .font(.caption).bold()
-                            .foregroundColor(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.15))
-                            .clipShape(Capsule())
-                    } else {
-                        Text(sources.count > 1 ? "有资源 · \(sources.count) 个版本" : "有资源")
-                            .font(.caption).bold()
-                            .foregroundColor(.green)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.green.opacity(0.15))
-                            .clipShape(Capsule())
-                    }
-                }
-                if sources.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text("服务器上没有可用的媒体文件")
-                            .font(.subheadline)
-                            .foregroundStyle(Color(UIColor.label))
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassCard(cornerRadius: 14)
-                } else {
-                    ForEach(Array(sources.enumerated()), id: \.offset) { _, src in
-                        sourceCard(src)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func sourceCard(_ src: EmbyMediaSource) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Image(systemName: "film.stack")
-                    .foregroundStyle(Color(UIColor.label).opacity(0.7))
-                Text(src.Name ?? (src.Container?.uppercased() ?? "视频文件"))
-                    .font(.subheadline).bold()
-                    .foregroundStyle(Color(UIColor.label))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                if let s = src.Size, s > 0 {
-                    Text(ByteCountFormatter.string(fromByteCount: s, countStyle: .file))
-                        .font(.caption)
-                        .foregroundColor(Color(UIColor.label).opacity(0.6))
-                }
-            }
-            .padding(.bottom, 4)
-            resourceGroup("视频", rows: videoRows(src))
-            resourceGroup("音频", rows: audioRows(src))
-            resourceGroup("字幕", rows: subtitleRows(src))
-            resourceGroup("文件", rows: fileRows(src))
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 14)
-    }
-
-    @ViewBuilder
-    private func resourceGroup(_ title: String, rows: [(String, String)]) -> some View {
-        if !rows.isEmpty {
-            Text(title)
-                .font(.caption).bold()
-                .foregroundColor(Color(UIColor.label).opacity(0.45))
-                .padding(.top, 8)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                resourceRow(row.0, row.1)
-            }
-        }
-    }
-
-    private func resourceRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .top) {
-            Text(title)
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
-            Spacer()
-            Text(value)
-                .foregroundStyle(Color(UIColor.label))
-                .multilineTextAlignment(.trailing)
-        }
-        .font(.subheadline)
-        .padding(.vertical, 6)
-    }
-
-    private func mbpsText(_ bps: Int) -> String {
-        String(format: "%.1f Mbps", Double(bps) / 1_000_000)
-    }
-
-    private func fpsText(_ fps: Double) -> String {
-        if abs(fps - fps.rounded()) < 0.01 { return "\(Int(fps.rounded())) fps" }
-        return String(format: "%.2f fps", fps)
-    }
-
-    private func videoRows(_ src: EmbyMediaSource) -> [(String, String)] {
-        guard let vs = src.MediaStreams?.first(where: { $0.type == "Video" }) else { return [] }
-        var rows: [(String, String)] = []
-        if let w = vs.Width, let h = vs.Height {
-            var t = "\(w) × \(h)"
-            if let ar = vs.AspectRatio, !ar.isEmpty { t += "（\(ar)）" }
-            rows.append(("分辨率", t))
-        }
-        if let codec = vs.Codec, !codec.isEmpty {
-            var t = codec.uppercased()
-            if let p = vs.Profile, !p.isEmpty { t += " · " + p }
-            if let l = vs.Level { t += " @ " + (l == l.rounded() ? String(Int(l)) : String(l)) }
-            rows.append(("视频编码", t))
-        }
-        if let fps = vs.AverageFrameRate ?? vs.RealFrameRate, fps > 0 {
-            rows.append(("帧率", fpsText(fps)))
-        }
-        if let br = vs.BitRate, br > 0 {
-            rows.append(("视频比特率", mbpsText(br)))
-        }
-        if let vr = vs.VideoRange, !vr.isEmpty {
-            rows.append(("动态范围", vr))
-        }
-        var colorParts: [String] = []
-        if let cs = vs.ColorSpace, !cs.isEmpty { colorParts.append(cs) }
-        if let ct = vs.ColorTransfer, !ct.isEmpty { colorParts.append(ct) }
-        if let cp = vs.ColorPrimaries, !cp.isEmpty { colorParts.append(cp) }
-        if !colorParts.isEmpty {
-            rows.append(("色彩", colorParts.joined(separator: " · ")))
-        }
-        if let bd = vs.BitDepth {
-            rows.append(("位深", "\(bd) bit"))
-        }
-        return rows
-    }
-
-    private func audioRows(_ src: EmbyMediaSource) -> [(String, String)] {
-        let audios = (src.MediaStreams ?? []).filter { $0.type == "Audio" }
-        return audios.enumerated().map { i, a in
-            var label = "音轨 \(i + 1)"
-            if let lang = a.Language, !lang.isEmpty { label += " · " + lang }
-            if a.IsDefault == true { label += "（默认）" }
-            var parts: [String] = []
-            if let c = a.Codec, !c.isEmpty { parts.append(c.uppercased()) }
-            if let ch = a.Channels { parts.append("\(ch) 声道") }
-            if let sr = a.SampleRate, sr > 0 {
-                parts.append(sr % 1000 == 0 ? "\(sr / 1000) kHz" : String(format: "%.1f kHz", Double(sr) / 1000))
-            }
-            if let br = a.BitRate, br > 0 { parts.append("\(br / 1000) kbps") }
-            return (label, parts.joined(separator: " · "))
-        }
-    }
-
-    private func subtitleRows(_ src: EmbyMediaSource) -> [(String, String)] {
-        let subs = (src.MediaStreams ?? []).filter { $0.type == "Subtitle" }
-        return subs.enumerated().map { i, s in
-            var label = "字幕 \(i + 1)"
-            if s.IsForced == true { label += " · 强制" }
-            if s.IsDefault == true { label += "（默认）" }
-            var parts: [String] = []
-            if let lang = s.Language, !lang.isEmpty { parts.append(lang) }
-            if let c = s.Codec, !c.isEmpty { parts.append(c.uppercased()) }
-            if s.IsExternal == true { parts.append("外挂") }
-            return (label, parts.joined(separator: " · "))
-        }
-    }
-
-    private func fileRows(_ src: EmbyMediaSource) -> [(String, String)] {
-        var rows: [(String, String)] = []
-        if let c = src.Container, !c.isEmpty {
-            rows.append(("格式", c.uppercased()))
-        }
-        if let b = src.Bitrate, b > 0 {
-            rows.append(("总比特率", mbpsText(b)))
-        }
-        if let t = src.RunTimeTicks, t > 0 {
-            rows.append(("时长", formatDuration(t)))
-        }
-        if let p = src.Path, !p.isEmpty {
-            rows.append(("文件名", (p as NSString).lastPathComponent))
-        }
-        return rows
     }
 
     private func load() async {
@@ -1789,14 +1609,18 @@ struct EpisodeRow: View {
     }
 }
 
-struct EpisodeCard: View {
+// 剧集改竖排列表（他 2026-11-30 在 3 个方案里选了 2，原横排卡片
+// 文字塞太满不好看）：一集一行，左小图、右标题+时长+简介 2 行
+struct EpisodeRow: View {
     @EnvironmentObject var client: EmbyClient
     let episode: EmbyItem
+    // 服务器没这集的图时，从 TMDB 补该集剧照
+    @State private var tmdbStill: URL?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        HStack(alignment: .top, spacing: 12) {
             Group {
-                if let url = client.imageURL(episode, maxHeight: 300) {
+                if let url = client.imageURL(episode, maxHeight: 300) ?? tmdbStill {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let img):
@@ -1810,13 +1634,13 @@ struct EpisodeCard: View {
                         .overlay(Image(systemName: "play.rectangle").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
             }
-            .frame(width: 208, height: 117)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(width: 128, height: 72)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(alignment: .topTrailing) {
                 if episode.UserData?.Played == true {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(.green)
-                        .padding(6)
+                        .padding(4)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -1831,30 +1655,34 @@ struct EpisodeCard: View {
                             .padding(3)
                             .rotationEffect(.degrees(-90))
                     }
-                    .frame(width: 24, height: 24)
-                    .padding(8)
+                    .frame(width: 20, height: 20)
+                    .padding(5)
                 }
             }
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(Color(UIColor.label))
-                .lineLimit(2)
-                .frame(width: 208, alignment: .leading)
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(2)
                 if let t = episode.RunTimeTicks, t > 0 {
                     Text(formatDuration(t))
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.62))
+                }
+                if let ov = episode.Overview, !ov.isEmpty {
+                    Text(ov)
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.62))
+                        .lineSpacing(2)
+                        .lineLimit(2)
                 }
             }
-            .font(.caption)
-            .foregroundColor(Color(UIColor.label).opacity(0.62))
-            // 单集简介（他 2026-11-30 要求加）：数据本来就随剧集列表取回来了
-            // （fetchEpisodes 带 Fields=Overview），之前没显示
-            if let ov = episode.Overview, !ov.isEmpty {
-                Text(ov)
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.62))
-                    .lineLimit(3)
-                    .frame(width: 208, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+        .task(id: episode.Id) {
+            if client.imageURL(episode, maxHeight: 300) == nil {
+                tmdbStill = await TMDBClient.shared.fetchEpisodeStillURL(for: episode)
             }
         }
     }
@@ -1893,7 +1721,9 @@ struct SearchView: View {
             }
         }
         .navigationTitle("搜索")
-        .searchable(text: $keyword, prompt: "输入片名")
+        // 搜索框固定常驻显示（默认 placement 会藏进导航栏、每次要下拉
+        // 才出现，他 2026-11-30 问起）：drawer + always 钉在标题栏下方
+        .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入片名")
         .onSubmit(of: .search) {
             Task { await doSearch() }
         }
@@ -1915,10 +1745,12 @@ struct SearchView: View {
 
 struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
+    @AppStorage("emby_note") private var note = ""
     @State private var counts: EmbyClient.ItemCounts?
     @State private var countsError: String?
     @State private var savedTip = false
     @State private var showAdd = false
+    @State private var showEdit = false
     @State private var pendingDelete: SavedServer?
 
     var body: some View {
@@ -1926,7 +1758,6 @@ struct AccountView: View {
             AppBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    statsCard
                     serversCard
                     if savedTip {
                         Text("已保存，登录信息已更新")
@@ -1938,9 +1769,34 @@ struct AccountView: View {
             }
         }
         .navigationTitle("资源库")
+        // 「添加」移到页面顶部右上角（他 2026-11-30 定），不再放卡片标题栏
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                // 删除当前服务器也移到顶部（他 2026-11-30 定，与添加并排）：
+                // 点了走原有的确认弹窗，删的是正在用的那个服务器
+                Button(role: .destructive) {
+                    pendingDelete = client.savedServers.first(where: { $0.id == client.activeServerId })
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(.red)
+                }
+                Button {
+                    showAdd = true
+                } label: {
+                    Label("添加", systemImage: "plus.circle.fill")
+                        .font(.subheadline).bold()
+                }
+            }
+        }
         .task { await loadCounts() }
         .sheet(isPresented: $showAdd) {
             AccountEditView(adding: true) {
+                savedTip = true
+                Task { await loadCounts() }
+            }
+        }
+        .sheet(isPresented: $showEdit) {
+            AccountEditView(adding: false) {
                 savedTip = true
                 Task { await loadCounts() }
             }
@@ -1965,15 +1821,28 @@ struct AccountView: View {
     private var serversCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "server.rack")
-                    .font(.title3)
-                Text("服务器列表")
-                    .font(.headline)
+                // 原「服务器列表」标题的位置改显示当前服务器的备注
+                // （他 2026-11-30 定；备注在编辑页里改）
+                if !note.isEmpty {
+                    Text(note)
+                        .font(.headline)
+                        .foregroundStyle(Color(UIColor.label))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                // 标明这是 Emby 服务器（他 2026-11-30 要求加的字样）
+                Text("Emby")
+                    .font(.caption2).bold()
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color(red: 0.0, green: 0.62, blue: 0.85))
+                    .clipShape(Capsule())
                 Spacer()
                 Button {
-                    showAdd = true
+                    showEdit = true
                 } label: {
-                    Label("添加", systemImage: "plus.circle.fill")
+                    Label("编辑", systemImage: "pencil.circle.fill")
                         .font(.subheadline).bold()
                 }
             }
@@ -2003,16 +1872,6 @@ struct AccountView: View {
                                 .background(Color.green.opacity(0.18))
                                 .clipShape(Capsule())
                         }
-                        Button {
-                            pendingDelete = s
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.subheadline)
-                                .foregroundColor(.red)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
@@ -2024,31 +1883,9 @@ struct AccountView: View {
                     }
                 }
             }
-            Text("点一行切换到那个服务器；添加要输入新服务器的地址和账号密码登录一次，之后切换不用再输。")
-                .font(.caption)
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
-        }
-        .padding(16)
-        .glassCard(cornerRadius: 16)
-    }
-
-    private func loadCounts() async {
-        do {
-            counts = try await client.fetchItemCounts()
-            countsError = nil
-        } catch {
-            countsError = error.localizedDescription
-        }
-    }
-
-    private var statsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "chart.bar.fill")
-                    .font(.title3)
-                Text("资源统计")
-                    .font(.headline)
-            }
+            // 当前服务器的资源统计并进这张卡（他 2026-11-30 定，不再单开
+            // 一张「资源统计」卡）：分隔线下面一行三项
+            Divider().overlay(Color(UIColor.label).opacity(0.25))
             HStack(spacing: 0) {
                 statItem(value: counts?.MovieCount, label: "电影")
                 Rectangle()
@@ -2068,6 +1905,15 @@ struct AccountView: View {
         }
         .padding(16)
         .glassCard(cornerRadius: 16)
+    }
+
+    private func loadCounts() async {
+        do {
+            counts = try await client.fetchItemCounts()
+            countsError = nil
+        } catch {
+            countsError = error.localizedDescription
+        }
     }
 
     private func statItem(value: Int?, label: String) -> some View {
@@ -2206,16 +2052,7 @@ struct AccountEditView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
-    @AppStorage("tmdb_api_key") private var tmdbKey = ""
     @AppStorage("appearance_mode") private var appearanceMode = 0
-    @AppStorage("gesture_double_tap") private var gestureDoubleTap = true
-    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek = true
-    @AppStorage("gesture_side_adjust") private var gestureSideAdjust = true
-    @State private var tmdbDraft = ""
-    @State private var tmdbSaved = false
-    @State private var tmdbShowKey = false
-    @State private var tmdbTesting = false
-    @State private var tmdbTestOK: Bool?
     @State private var logFileURL: URL?
     @State private var cacheSizeText: String = "计算中"
     @State private var cacheCleared = false
@@ -2233,21 +2070,6 @@ struct SettingsView: View {
                     }
                     .padding(14)
                     .glassCard(cornerRadius: 14)
-
-                    sectionHeader("播放")
-                    VStack(spacing: 0) {
-                        settingRow(icon: "cpu", color: .purple, title: "播放内核", value: "KSPlayer · FFmpeg 直放")
-                        Divider().padding(.leading, 58)
-                        toggleRow(icon: "hand.tap", color: .blue, title: "双击快进/快退", isOn: $gestureDoubleTap)
-                        Divider().padding(.leading, 58)
-                        toggleRow(icon: "arrow.left.and.right", color: .green, title: "滑动快进/快退", isOn: $gestureSwipeSeek)
-                        Divider().padding(.leading, 58)
-                        toggleRow(icon: "sun.max", color: .orange, title: "两侧滑动调亮度/音量", isOn: $gestureSideAdjust)
-                    }
-                    .glassCard(cornerRadius: 14)
-
-                    sectionHeader("演员数据")
-                    tmdbCard
 
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
@@ -2303,7 +2125,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.40")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.41")
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -2429,91 +2251,4 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    private var tmdbCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                settingsIcon("person.2.fill", .teal)
-                Text("TMDB 演员数据")
-                    .foregroundStyle(Color(UIColor.label))
-                Spacer()
-                Text(tmdbKey.isEmpty ? "未填密钥" : "已启用")
-                    .font(.caption).bold()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(tmdbKey.isEmpty ? Color(UIColor.label).opacity(0.12) : Color.green.opacity(0.25))
-                    .clipShape(Capsule())
-            }
-            HStack(spacing: 8) {
-                Group {
-                    if tmdbShowKey {
-                        TextField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
-                    } else {
-                        SecureField("粘贴 TMDB API 密钥 (v3)", text: $tmdbDraft)
-                    }
-                }
-                .font(.system(.subheadline, design: .monospaced))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                Button {
-                    tmdbShowKey.toggle()
-                } label: {
-                    Image(systemName: tmdbShowKey ? "eye.slash" : "eye")
-                        .foregroundColor(Color(UIColor.label).opacity(0.6))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(Color(UIColor.label).opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            HStack(spacing: 14) {
-                if tmdbTesting {
-                    Text("验证中…")
-                        .font(.subheadline)
-                        .foregroundColor(Color(UIColor.label).opacity(0.55))
-                } else if let ok = tmdbTestOK {
-                    Text(ok ? "密钥有效" : "密钥无效或网络不通")
-                        .font(.subheadline)
-                        .foregroundColor(ok ? .green : .red)
-                } else if tmdbSaved {
-                    Text("已保存")
-                        .font(.subheadline)
-                        .foregroundColor(.green)
-                }
-                Spacer()
-                if !tmdbKey.isEmpty || !tmdbDraft.isEmpty {
-                    Button("清除") {
-                        tmdbDraft = ""
-                        tmdbKey = ""
-                        tmdbSaved = false
-                        tmdbTestOK = nil
-                    }
-                    .font(.subheadline)
-                    .foregroundColor(.red)
-                }
-                Button("验证") {
-                    let draft = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    tmdbTesting = true
-                    tmdbTestOK = nil
-                    tmdbSaved = false
-                    Task {
-                        tmdbTestOK = await TMDBClient.shared.verify(key: draft)
-                        tmdbTesting = false
-                    }
-                }
-                .font(.subheadline).bold()
-                .disabled(tmdbTesting || tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("保存") {
-                    tmdbKey = tmdbDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    tmdbSaved = true
-                    tmdbTestOK = nil
-                }
-                .font(.subheadline).bold()
-            }
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 14)
-        .onAppear { tmdbDraft = tmdbKey }
-    }
 }
-

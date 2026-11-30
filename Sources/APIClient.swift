@@ -604,6 +604,66 @@ actor TMDBClient {
         return u
     }
 
+    private var posterCache: [String: URL] = [:]
+
+    /// 海报从 TMDB 拉（他 2026-11-30 定：服务器里没有元数据图，首页
+    /// 海报直接从 TMDB 取）：按片名+年份匹配，中文海报优先、其次最宽的
+    func fetchPosterURL(for item: EmbyItem) async -> URL? {
+        if let hit = posterCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        guard item.type == "Movie" || item.type == "Series" else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let posters = obj["posters"] as? [[String: Any]], !posters.isEmpty else { return nil }
+        func widest(_ list: [[String: Any]]) -> [String: Any]? {
+            list.max { a, b in
+                let aw = (a["width"] as? NSNumber)?.intValue ?? 0
+                let bw = (b["width"] as? NSNumber)?.intValue ?? 0
+                if aw != bw { return aw < bw }
+                return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+            }
+        }
+        let zh = posters.filter { ($0["iso_639_1"] as? String) == "zh" }
+        let chosen = widest(zh) ?? widest(posters)
+        guard let path = chosen?["file_path"] as? String,
+              let u = URL(string: "https://image.tmdb.org/t/p/w500" + path) else { return nil }
+        posterCache[item.Id] = u
+        return u
+    }
+
+    private var episodeStillCache: [String: URL] = [:]
+
+    /// 单集剧照从 TMDB 拉：按剧名找到剧，再取该季该集的剧照
+    func fetchEpisodeStillURL(for item: EmbyItem) async -> URL? {
+        if let hit = episodeStillCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        guard item.type == "Episode",
+              let seriesName = item.SeriesName, !seriesName.isEmpty,
+              let s = item.ParentIndexNumber, let e = item.IndexNumber else { return nil }
+        guard let tmdbId = await searchId(mediaType: "tv", name: seriesName, year: nil) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(s)/episode/\(e)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let stills = obj["stills"] as? [[String: Any]], !stills.isEmpty else { return nil }
+        let best = stills.max { a, b in
+            let aw = (a["width"] as? NSNumber)?.intValue ?? 0
+            let bw = (b["width"] as? NSNumber)?.intValue ?? 0
+            if aw != bw { return aw < bw }
+            return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+        }
+        guard let path = best?["file_path"] as? String,
+              let u = URL(string: "https://image.tmdb.org/t/p/w780" + path) else { return nil }
+        episodeStillCache[item.Id] = u
+        return u
+    }
+
     private var backdropCache: [String: URL] = [:]
 
     /// High-resolution backdrop from TMDB, matched by title + year
