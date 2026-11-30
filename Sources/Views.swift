@@ -457,19 +457,25 @@ struct BackdropImageView: View {
         ZStack {
             placeholder
             if let tmdbURL {
-                AsyncImage(url: tmdbURL) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Color.clear
-                    }
-                }
+                CachedImageView(url: tmdbURL)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .task(id: item.Id) {
-            tmdbURL = await TMDBClient.shared.fetchBackdropURL(for: item, size: tmdbSize)
+            // 偶发黑屏修复：TMDB 搜索/拉图任何一步网络抖动都会返回
+            // nil 且不重试，封面就整页黑着；失败隔 1.2 秒重试，
+            // 最多 3 次（成功即停，任务取消即停）
+            for attempt in 0..<3 {
+                if Task.isCancelled { return }
+                if let u = await TMDBClient.shared.fetchBackdropURL(for: item, size: tmdbSize) {
+                    tmdbURL = u
+                    return
+                }
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                }
+            }
         }
     }
 }
@@ -2457,33 +2463,35 @@ struct SettingsView: View {
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
                         Divider().padding(.leading, 56)
-                        Menu {
-                            ForEach([100, 200, 300, 500], id: \.self) { mb in
-                                Button {
-                                    playbackCacheMB = mb
-                                } label: {
-                                    if playbackCacheMB == mb {
-                                        Label("\(mb) MB", systemImage: "checkmark")
-                                    } else {
-                                        Text("\(mb) MB")
+                        // 播放缓存改行内胶囊点选（他 2026-12-01 截图：
+                        // 系统 Menu 在设置页点开是个占大半屏的巨型窗，
+                        // 四个选项根本用不着弹窗）
+                        HStack(spacing: 12) {
+                            settingsIcon("play.circle", .blue)
+                            Text("播放缓存")
+                                .foregroundStyle(Color(UIColor.label))
+                            Spacer()
+                            HStack(spacing: 6) {
+                                ForEach([100, 200, 300, 500], id: \.self) { mb in
+                                    Button {
+                                        playbackCacheMB = mb
+                                    } label: {
+                                        Text("\(mb)")
+                                            .font(.footnote).bold()
+                                            .foregroundColor(playbackCacheMB == mb ? .white : .secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(playbackCacheMB == mb ? Color.blue : Color(UIColor.secondarySystemFill), in: Capsule())
+                                            .contentShape(Capsule())
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                        } label: {
-                            HStack(spacing: 12) {
-                                settingsIcon("play.circle", .blue)
-                                Text("播放缓存")
-                                    .foregroundStyle(Color(UIColor.label))
-                                Spacer()
-                                Text("\(playbackCacheMB) MB")
-                                    .foregroundColor(.secondary)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            .padding(14)
-                            .contentShape(Rectangle())
+                            Text("MB")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
                         }
+                        .padding(14)
                         Divider().padding(.leading, 56)
                         Button {
                             clearCache()
@@ -2537,7 +2545,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.50")
+                        Text("版本 2.51")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

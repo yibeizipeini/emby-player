@@ -614,6 +614,48 @@ actor TMDBClient {
     static let shared = TMDBClient()
     private var cache: [String: [EmbyPerson]] = [:]
 
+    // MARK: - TMDB response caching (he 2026-12-01: stop hammering
+    // TMDB on every page open; get the cache logic right)
+
+    /// Raw JSON responses by full URL, session-scoped. Every TMDB
+    /// GET below goes through tmdbData(for:), so opening the same
+    /// title's detail page again costs zero requests.
+    private var jsonDataCache: [String: Data] = [:]
+
+    /// Title search results (mediaType|name|year -> TMDB id),
+    /// persisted to disk: a title's id never changes, so relaunches
+    /// must not search again either.
+    private var searchIdCache: [String: Int]
+
+    init() {
+        if let data = try? Data(contentsOf: Self.searchCacheFileURL),
+           let dict = try? JSONDecoder().decode([String: Int].self, from: data) {
+            searchIdCache = dict
+        } else {
+            searchIdCache = [:]
+        }
+    }
+
+    private static var searchCacheFileURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("tmdb-search-cache.json")
+    }
+
+    private func saveSearchCache() {
+        if let data = try? JSONEncoder().encode(searchIdCache) {
+            try? data.write(to: Self.searchCacheFileURL, options: .atomic)
+        }
+    }
+
+    private func tmdbData(for url: URL) async -> Data? {
+        let key = url.absoluteString
+        if let hit = jsonDataCache[key] { return hit }
+        guard let data = await tmdbData(for: url) else { return nil }
+        if jsonDataCache.count > 400 { jsonDataCache.removeAll(keepingCapacity: true) }
+        jsonDataCache[key] = data
+        return data
+    }
+
     private var apiKey: String {
         (UserDefaults.standard.string(forKey: "tmdb_api_key") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -673,7 +715,7 @@ actor TMDBClient {
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: language)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+              let data = await tmdbData(for: url) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
@@ -688,7 +730,7 @@ actor TMDBClient {
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let cast = obj["cast"] as? [[String: Any]] else { return [] }
         var works: [TMDBWork] = []
@@ -732,7 +774,7 @@ actor TMDBClient {
                              URLQueryItem(name: "language", value: "zh-CN"),
                              URLQueryItem(name: "include_adult", value: "false")]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]],
               let first = results.first else { return nil }
@@ -747,11 +789,14 @@ actor TMDBClient {
         if let hit = logoCache[item.Id] { return hit }
         guard !apiKey.isEmpty else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
-        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        // 单集条目要用剧名搜：拿单集标题去 TMDB 搜剧基本搜不到，
+        // 封面就一直黑（继续观看点进来先拿单集条目渲染的那一下）
+        let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
+        guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let logos = obj["logos"] as? [[String: Any]], !logos.isEmpty else { return nil }
         func width(_ d: [String: Any]) -> Int { (d["width"] as? NSNumber)?.intValue ?? 0 }
@@ -782,7 +827,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let posters = obj["posters"] as? [[String: Any]], !posters.isEmpty else { return nil }
         func widest(_ list: [[String: Any]]) -> [String: Any]? {
@@ -822,7 +867,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let posters = obj["posters"] as? [[String: Any]] else { return nil }
         // 无字判定与 fetchPosterURL 一致：iso_639_1 缺失或为 null
@@ -860,7 +905,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(s)/episode/\(e)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let stills = obj["stills"] as? [[String: Any]], !stills.isEmpty else { return nil }
         let best = stills.max { a, b in
@@ -888,11 +933,14 @@ actor TMDBClient {
         if let hit = backdropCache[cacheKey] { return hit }
         guard !apiKey.isEmpty else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
-        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        // 单集条目要用剧名搜：拿单集标题去 TMDB 搜剧基本搜不到，
+        // 封面就一直黑（继续观看点进来先拿单集条目渲染的那一下）
+        let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
+        guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let backs = obj["backdrops"] as? [[String: Any]] else { return nil }
         func widest(_ list: [[String: Any]]) -> [String: Any]? {
@@ -912,14 +960,18 @@ actor TMDBClient {
     }
 
     private func searchId(mediaType: String, name: String, year: Int?) async -> Int? {
-        if let hit = await searchOnce(mediaType: mediaType, name: name, year: year) {
-            return hit
-        }
+        let key = "\(mediaType)|\(name)|\(year.map(String.init) ?? "-")"
+        if let hit = searchIdCache[key] { return hit }
+        var resolved = await searchOnce(mediaType: mediaType, name: name, year: year)
         // The server sometimes stamps a wrong production year; retry bare.
-        if year != nil {
-            return await searchOnce(mediaType: mediaType, name: name, year: nil)
+        if resolved == nil, year != nil {
+            resolved = await searchOnce(mediaType: mediaType, name: name, year: nil)
         }
-        return nil
+        if let resolved {
+            searchIdCache[key] = resolved
+            saveSearchCache()
+        }
+        return resolved
     }
 
     private func searchOnce(mediaType: String, name: String, year: Int?) async -> Int? {
@@ -933,7 +985,7 @@ actor TMDBClient {
         }
         comps?.queryItems = q
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]],
               let first = results.first else { return nil }
@@ -945,7 +997,7 @@ actor TMDBClient {
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         func makePerson(_ d: [String: Any], type: String, role: String?) -> EmbyPerson {
             var p = EmbyPerson(id: nil,
@@ -989,7 +1041,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/\(endpoint)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return [] }
         var byRegion: [String: String] = [:]
@@ -1028,7 +1080,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let v = (obj["vote_average"] as? NSNumber)?.doubleValue, v > 0 else { return nil }
         voteCache[item.Id] = v
@@ -1049,7 +1101,7 @@ actor TMDBClient {
             var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(season)")
             comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
             guard let url = comps?.url,
-                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let data = await tmdbData(for: url),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let eps = obj["episodes"] as? [[String: Any]] else { continue }
             let votes = eps.compactMap { ep -> Double? in
@@ -1075,7 +1127,7 @@ actor TMDBClient {
         var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let backs = obj["backdrops"] as? [[String: Any]] else { return [] }
         let sorted = backs.sorted { a, b in
@@ -1119,7 +1171,7 @@ actor TMDBClient {
         if let language { q.append(URLQueryItem(name: "language", value: language)) }
         comps?.queryItems = q
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await tmdbData(for: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return [] }
         let usable = results.filter { d in
