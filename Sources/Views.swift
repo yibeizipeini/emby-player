@@ -136,6 +136,7 @@ struct HomeView: View {
     // 不再用写死的「最新电影 / 最新剧集 / 热门推荐」
     @State private var libraryRows: [(view: EmbyItem, items: [EmbyItem])] = []
     @State private var heroIndex = 0
+    @State private var pushedItem: EmbyItem?
     @State private var errorText = ""
 
     private let heroTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
@@ -169,6 +170,9 @@ struct HomeView: View {
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
+            .navigationDestination(item: $pushedItem) { item in
+                ItemDestination(item: item)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .task { await load() }
             .refreshable { await load() }
@@ -184,11 +188,13 @@ struct HomeView: View {
     private var hero: some View {
         TabView(selection: $heroIndex) {
             ForEach(Array(heroItems.enumerated()), id: \.element.id) { idx, item in
-                NavigationLink(value: item) {
-                    HeroCell(item: item)
-                }
-                .buttonStyle(.plain)
-                .tag(idx)
+                // 轮播图点击进详情（他 2026-11-30 要求）：原来用
+                // NavigationLink 套在分页 TabView 里，点击常被分页手势
+                // 吞掉、点了没反应；改成点按手势 + 状态驱动导航
+                HeroCell(item: item)
+                    .contentShape(Rectangle())
+                    .onTapGesture { pushedItem = item }
+                    .tag(idx)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .always))
@@ -198,7 +204,7 @@ struct HomeView: View {
     @ViewBuilder
     private var rows: some View {
         if !resume.isEmpty {
-            WideRow(title: "继续观看", items: resume)
+            WideRow(title: "继续观看", items: resume) { pushedItem = $0 }
         }
         ForEach(libraryRows, id: \.view.Id) { row in
             PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name) {
@@ -301,12 +307,31 @@ struct HeroCell: View {
     @EnvironmentObject var client: EmbyClient
     let item: EmbyItem
     @State private var logoURL: URL?
+    @State private var posterURL: URL?
 
     var body: some View {
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: 560)
-            .overlay { BackdropImageView(item: item, tmdbSize: "w1280") }
+            // 轮播框是竖长方形（宽×560），原来铺 16:9 横版剧照只能截
+            // 中间一条，主体常被切到边上（他 2026-11-30 截图说别扭）。
+            // 布局尺寸不变，图源换成竖版海报（2:3、构图天生居中）：
+            // TMDB 海报优先，服务器主图兜底，都没有时才回剧照
+            .overlay {
+                if let posterURL {
+                    AsyncImage(url: posterURL) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Color.black
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                } else {
+                    BackdropImageView(item: item, tmdbSize: "w1280")
+                }
+            }
             .overlay {
                 LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.55), Color(UIColor.systemBackground)],
                                startPoint: .top, endPoint: .bottom)
@@ -325,21 +350,8 @@ struct HeroCell: View {
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, 28)
                 }
-                HStack(spacing: 12) {
-                    Label("播放", systemImage: "play.fill")
-                        .font(.headline)
-                        .foregroundColor(.black)
-                        .padding(.horizontal, 44)
-                        .padding(.vertical, 12)
-                        .background(Color.white)
-                        .clipShape(Capsule())
-                    Image(systemName: "plus")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular, in: Circle())
-                }
-                .padding(.top, 6)
+                // 首页轮播图的「播放」胶囊与加号他 2026-11-30 先后都
+                // 要求移除（整卡点击进详情，按钮只是装饰）
                 Spacer().frame(height: 26)
             }
             .frame(maxWidth: .infinity)
@@ -351,6 +363,8 @@ struct HeroCell: View {
             if logoURL == nil {
                 logoURL = await TMDBClient.shared.fetchLogoURL(for: item)
             }
+            posterURL = await TMDBClient.shared.fetchPosterURL(for: item)
+                ?? client.imageURL(item, maxHeight: 900)
         }
     }
 
@@ -375,6 +389,7 @@ struct HeroCell: View {
 struct WideRow: View {
     let title: String
     let items: [EmbyItem]
+    var onSelect: ((EmbyItem) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -390,14 +405,12 @@ struct WideRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
-                        // 值式 NavigationLink 在这一行点不动（他 2026-11-30
-                        // 实测继续观看点了完全没反应），改直达式链接
-                        NavigationLink {
-                            ItemDestination(item: item)
-                        } label: {
-                            WideCard(item: item)
-                        }
-                        .buttonStyle(.plain)
+                        // 链接在这一行两次点不动（值式、直达式都试过，
+                        // 他 2026-11-30 在 v2.42 上实测仍点不进去）：与轮播
+                        // 图同病，改点按手势 + 首页状态驱动导航，不再用链接
+                        WideCard(item: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect?(item) }
                     }
                 }
                 .padding(.horizontal)
@@ -826,7 +839,9 @@ struct DetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 40)
             }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            // 顶部图原为 16:9（约 221pt 高），他 2026-11-30 说太小、
+            // 要往下扩充一点：改 3:2（约 262pt），图 scaledToFill 多裁一点
+            .aspectRatio(3.0 / 2.0, contentMode: .fit)
             if !metaLine.isEmpty {
                 Text(metaLine)
                     .font(.subheadline)
@@ -1148,7 +1163,10 @@ struct DetailView: View {
                 .font(.headline)
                 .foregroundStyle(Color(UIColor.label))
             if let ov = current.Overview, !ov.isEmpty {
-                let collapsible = ov.count > 110
+                // 中文一行约 20 字，超过约 64 字就会超过收起的 4 行上限；
+                // 原阈值 110 会让 65~110 字的简介被截断却没有展开入口
+                // （他 2026-11-30 在单剧集页遇到），点文字展开也无从触发
+                let collapsible = ov.count > 64
                 ZStack(alignment: .bottom) {
                     Text(ov)
                         .font(.subheadline)
@@ -1177,24 +1195,28 @@ struct DetailView: View {
                     }
                 }
                 if collapsible {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            overviewExpanded.toggle()
+                    // 展开/收起按钮靠右（他 2026-11-30 要求）
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                overviewExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(overviewExpanded ? "收起" : "展开")
+                                Image(systemName: overviewExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .font(.caption).bold()
+                            .foregroundColor(Color(UIColor.label).opacity(0.75))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(UIColor.label).opacity(0.08))
+                            .clipShape(Capsule())
                         }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(overviewExpanded ? "收起" : "展开")
-                            Image(systemName: overviewExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                        }
-                        .font(.caption).bold()
-                        .foregroundColor(Color(UIColor.label).opacity(0.75))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(UIColor.label).opacity(0.08))
-                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             } else {
                 Text("暂无简介")
@@ -1551,8 +1573,8 @@ struct EpisodeCard: View {
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
-    // 横滑小卡（他 2026-11-30 选 3 并定：图缩小、简介字体更小、
-    // 时长移到图上右下角徽章，不再占文字区）
+    // 横滑小卡（他 2026-11-30 选 3：横滑、简介字体更小、时长移到图上
+    // 右下角徽章；图框尺寸同日晚定为与预告片统一 200×112）
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
@@ -1570,7 +1592,7 @@ struct EpisodeCard: View {
                         .overlay(Image(systemName: "play.rectangle").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
             }
-            .frame(width: 148, height: 83)
+            .frame(width: 200, height: 112)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(alignment: .topTrailing) {
                 if episode.UserData?.Played == true {
@@ -1618,7 +1640,7 @@ struct EpisodeCard: View {
                         .lineLimit(2)
                 }
             }
-            .frame(width: 148, height: 54, alignment: .topLeading)
+            .frame(width: 200, height: 54, alignment: .topLeading)
         }
         .contentShape(Rectangle())
         .task(id: episode.Id) {
@@ -2066,7 +2088,7 @@ struct SettingsView: View {
 
                     sectionHeader("关于")
                     VStack(spacing: 0) {
-                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.42")
+                        settingRow(icon: "info.circle", color: .gray, title: "版本", value: "2.43")
                     }
                     .glassCard(cornerRadius: 14)
 
