@@ -194,6 +194,20 @@ public struct MPVDynamicInfo {
     public var bytesRead: Int64
 }
 
+// MARK: - Dynamic range (measured from the playing stream)
+
+/// What mpv itself reports about the current video's dynamic range.
+/// `.unknown` means "no signal yet" (no file / no params), which is
+/// deliberately distinct from `.sdr` ("params read, definitely SDR")
+/// so the UI can fall back to server metadata only for `.unknown`.
+public enum MPVDynamicRange {
+    case sdr
+    case hdrPQ
+    case hlg
+    case dolbyVision
+    case unknown
+}
+
 // MARK: - Player (rate / content mode / tracks facade)
 
 public final class MPVPlayer {
@@ -249,6 +263,41 @@ public final class MPVPlayer {
         let h = vc.getInt("video-params/h")
         if w > 0, h > 0 { return CGSize(width: CGFloat(w), height: CGFloat(h)) }
         return CGSize(width: vc.getDouble("width"), height: vc.getDouble("height"))
+    }
+
+    /// Dynamic range of the playing video, measured by mpv.
+    /// Dolby Vision is recognised by the container codec tag of the
+    /// selected video track (dvh1/dvhe/dvav in track-list codec);
+    /// DV carried as RPU side data on a plain "hevc" stream (the
+    /// usual MKV case) has no such tag and reads as .hdrPQ here —
+    /// callers that know better from server metadata should prefer
+    /// their own Dolby Vision verdict over .hdrPQ, but never over
+    /// an explicit .dolbyVision from here.
+    /// Otherwise the transfer function decides: video-params/gamma
+    /// is "pq" for HDR (ST 2084) and "hlg" for HLG; any other value
+    /// mpv reports (bt.1886, srgb, ...) means SDR. Property names
+    /// follow MPVKit's Demo MPVProperty list.
+    public var dynamicRange: MPVDynamicRange {
+        guard let vc = layer?.viewController else { return .unknown }
+        let videos = tracks(mediaType: .video)
+        let selected = videos.first { $0.isEnabled } ?? videos.first
+        if let codec = selected?.codec?.lowercased(),
+           codec.hasPrefix("dvh1") || codec.hasPrefix("dvhe") || codec.hasPrefix("dvav") {
+            return .dolbyVision
+        }
+        switch vc.getString("video-params/gamma")?.lowercased() {
+        case "pq": return .hdrPQ
+        case "hlg": return .hlg
+        case .some(let gamma) where !gamma.isEmpty: return .sdr
+        default: break
+        }
+        // No transfer info (stream not fully loaded yet): BT.2020
+        // primaries are a strong HDR hint, anything else is a guess
+        // we refuse to make.
+        if vc.getString("video-params/primaries")?.lowercased() == "bt.2020" {
+            return .hdrPQ
+        }
+        return .unknown
     }
 
     public var dynamicInfo: MPVDynamicInfo? {

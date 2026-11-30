@@ -23,6 +23,9 @@ struct EmbyPerson: Decodable, Identifiable, Hashable {
     let PrimaryImageTag: String?
     /// Absolute photo URL when this entry came from TMDB instead of the server.
     var remoteImageURL: String? = nil
+    /// TMDB person id when this entry came from TMDB credits; the person
+    /// page pulls its detail + filmography from TMDB by this id.
+    var tmdbId: Int? = nil
 
     var id: String { Id ?? Name ?? "" }
 
@@ -474,6 +477,16 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
+    /// 首页轮播用：全库随机抽一批（他 2026-11-30 选「全库随机」方案，
+    /// 每次打开 App 换一批，不再固定是最新入库那几部）。字段与
+    /// fetchLatest 对齐，保证 HeroCell 取图需要的字段都在
+    func fetchRandom(limit: Int = 12) async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=Random&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
     /// 某个媒体库（服务器分类）里最新入库的影视，供首页按服务器分类名出
     func fetchLatestInLibrary(parentId: String, limit: Int = 20) async throws -> [EmbyItem] {
         let path = "/Users/\(userId)/Items?ParentId=\(parentId)&Recursive=true&IncludeItemTypes=Movie,Series&SortBy=DateCreated&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
@@ -560,6 +573,36 @@ final class EmbyClient: ObservableObject {
     }
 }
 
+/// One person's TMDB profile, for the person page (his 2026-11-30 call:
+/// actor data comes from TMDB, not the Emby server).
+struct TMDBPersonDetail {
+    let name: String?
+    let biography: String?
+    let birthday: String?
+    let deathday: String?
+    let placeOfBirth: String?
+    let profileURL: URL?
+}
+
+/// One TMDB filmography entry (combined_credits cast) for the person page.
+struct TMDBWork: Identifiable, Hashable {
+    let tmdbId: Int
+    let mediaType: String  // "movie" or "tv"
+    let title: String
+    let date: String?      // "yyyy-MM-dd", may be nil or empty
+    let posterURL: URL?
+    let character: String?
+    let popularity: Double
+    let overview: String?
+
+    var id: String { "\(mediaType)-\(tmdbId)" }
+
+    var year: Int? {
+        guard let date, date.count >= 4 else { return nil }
+        return Int(date.prefix(4))
+    }
+}
+
 // MARK: - TMDB credits (cast is fetched by the app itself, never from Emby)
 
 /// The user's Emby server returns no People data at all (verified by the
@@ -595,6 +638,105 @@ actor TMDBClient {
         }
         cache[item.Id] = found
         return found
+    }
+
+    private var personDetailCache: [Int: TMDBPersonDetail] = [:]
+
+    /// Person profile from TMDB (person page data source, his
+    /// 2026-11-30 call). Chinese first; when TMDB has no Chinese
+    /// biography, a second en-US pass fills just the biography in.
+    func fetchPersonDetail(tmdbId: Int) async -> TMDBPersonDetail? {
+        if let hit = personDetailCache[tmdbId] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        guard let obj = await personJSON(tmdbId: tmdbId, language: "zh-CN") else { return nil }
+        var bio = (obj["biography"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if bio == nil,
+           let en = await personJSON(tmdbId: tmdbId, language: "en-US"),
+           let enBio = en["biography"] as? String, !enBio.isEmpty {
+            bio = enBio
+        }
+        let profileURL = (obj["profile_path"] as? String)
+            .flatMap { URL(string: "https://image.tmdb.org/t/p/w500" + $0) }
+        let detail = TMDBPersonDetail(
+            name: obj["name"] as? String,
+            biography: bio,
+            birthday: (obj["birthday"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            deathday: (obj["deathday"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            placeOfBirth: (obj["place_of_birth"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            profileURL: profileURL)
+        personDetailCache[tmdbId] = detail
+        return detail
+    }
+
+    private func personJSON(tmdbId: Int, language: String) async -> [String: Any]? {
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/person/\(tmdbId)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: language)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private var personCreditsCache: [Int: [TMDBWork]] = [:]
+
+    /// Filmography from TMDB combined_credits (cast only), newest
+    /// first, undated entries last, capped at 60.
+    func fetchPersonCredits(tmdbId: Int) async -> [TMDBWork] {
+        if let hit = personCreditsCache[tmdbId] { return hit }
+        guard !apiKey.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/person/\(tmdbId)/combined_credits")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cast = obj["cast"] as? [[String: Any]] else { return [] }
+        var works: [TMDBWork] = []
+        for d in cast {
+            guard let mediaType = d["media_type"] as? String,
+                  mediaType == "movie" || mediaType == "tv",
+                  let wid = (d["id"] as? NSNumber)?.intValue else { continue }
+            let title = (mediaType == "movie" ? d["title"] : d["name"]) as? String ?? ""
+            guard !title.isEmpty else { continue }
+            let date = (mediaType == "movie" ? d["release_date"] : d["first_air_date"]) as? String
+            let posterURL = (d["poster_path"] as? String)
+                .flatMap { URL(string: "https://image.tmdb.org/t/p/w342" + $0) }
+            works.append(TMDBWork(
+                tmdbId: wid,
+                mediaType: mediaType,
+                title: title,
+                date: (date?.isEmpty == true) ? nil : date,
+                posterURL: posterURL,
+                character: (d["character"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                popularity: (d["popularity"] as? NSNumber)?.doubleValue ?? 0,
+                overview: d["overview"] as? String))
+        }
+        works.sort { a, b in
+            let ad = a.date ?? "", bd = b.date ?? ""
+            if ad.isEmpty != bd.isEmpty { return !ad.isEmpty }
+            if ad != bd { return ad > bd }
+            return a.popularity > b.popularity
+        }
+        let capped = Array(works.prefix(60))
+        personCreditsCache[tmdbId] = capped
+        return capped
+    }
+
+    /// Fallback for people whose TMDB id the credits pass didn't
+    /// carry (e.g. server-sourced cast): search TMDB by name.
+    func searchPersonId(name: String) async -> Int? {
+        guard !apiKey.isEmpty else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/person")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "query", value: name),
+                             URLQueryItem(name: "language", value: "zh-CN"),
+                             URLQueryItem(name: "include_adult", value: "false")]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = obj["results"] as? [[String: Any]],
+              let first = results.first else { return nil }
+        return (first["id"] as? NSNumber)?.intValue
     }
 
     private var logoCache: [String: URL] = [:]
@@ -657,6 +799,51 @@ actor TMDBClient {
         guard let path = chosen?["file_path"] as? String,
               let u = URL(string: "https://image.tmdb.org/t/p/\(size)" + path) else { return nil }
         posterCache[item.Id + "|" + size + "|" + (textless ? "t" : "x")] = u
+        return u
+    }
+
+    private var textlessPosterCache: [String: URL] = [:]
+    private var textlessPosterMisses: Set<String> = []
+
+    /// 轮播专用严格版海报（他 2026-11-30 定死：首页轮播图只准用
+    /// TMDB 无字高清海报）：只认 /images 里 iso_639_1 为空的无字
+    /// 海报，size 固定 original；高清优先——先在宽 ≥1000 的无字
+    /// 海报里按现有口径（宽优先、同宽比 vote）挑，没有 ≥1000 的
+    /// 就用无字里最宽的。一张无字都没有返回 nil：不许带字海报、
+    /// 不许服务器图兜底，调用方（首页轮播备图）据此剔除这部作品。
+    /// 与 fetchPosterURL 分开，PosterCell 的中文优先逻辑不受影响
+    func fetchTextlessPosterURL(for item: EmbyItem) async -> URL? {
+        if let hit = textlessPosterCache[item.Id] { return hit }
+        if textlessPosterMisses.contains(item.Id) { return nil }
+        guard !apiKey.isEmpty else { return nil }
+        guard item.type == "Movie" || item.type == "Series" else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let posters = obj["posters"] as? [[String: Any]] else { return nil }
+        // 无字判定与 fetchPosterURL 一致：iso_639_1 缺失或为 null
+        let textless = posters.filter { ($0["iso_639_1"] as? String) == nil }
+        guard !textless.isEmpty else {
+            // 确认匹配到了作品、只是没有无字海报：记下来免得反复探
+            textlessPosterMisses.insert(item.Id)
+            return nil
+        }
+        func width(_ d: [String: Any]) -> Int { (d["width"] as? NSNumber)?.intValue ?? 0 }
+        func best(_ list: [[String: Any]]) -> [String: Any]? {
+            list.max { a, b in
+                if width(a) != width(b) { return width(a) < width(b) }
+                return ((a["vote_average"] as? NSNumber)?.doubleValue ?? 0) < ((b["vote_average"] as? NSNumber)?.doubleValue ?? 0)
+            }
+        }
+        let hd = textless.filter { width($0) >= 1000 }
+        let chosen = best(hd.isEmpty ? textless : hd)
+        guard let path = chosen?["file_path"] as? String,
+              let u = URL(string: "https://image.tmdb.org/t/p/original" + path) else { return nil }
+        textlessPosterCache[item.Id] = u
         return u
     }
 
@@ -766,6 +953,7 @@ actor TMDBClient {
                                role: role,
                                type: type,
                                primaryImageTag: nil)
+            p.tmdbId = (d["id"] as? NSNumber)?.intValue
             if let path = d["profile_path"] as? String {
                 p.remoteImageURL = "https://image.tmdb.org/t/p/w342" + path
             }

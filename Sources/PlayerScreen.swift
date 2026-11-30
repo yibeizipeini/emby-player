@@ -1321,25 +1321,61 @@ struct PlayerScreen: View {
         }
     }
 
+    /// Dynamic range from the server's stream metadata for one video
+    /// stream. Single source of truth for the range wording: the
+    /// badge row (computeBadges) renders from it, and the status
+    /// pill falls back to those same badges. HDR10+ collapses into
+    /// .hdrPQ here; computeBadges re-checks the HDR10+ condition to
+    /// keep its exact badge text.
+    private func serverDynamicRange(_ v: EmbyMediaStream) -> MPVDynamicRange {
+        let rangeType = (v.VideoRangeType ?? "").uppercased()
+        let range = (v.VideoRange ?? "").uppercased()
+        let profile = (v.Profile ?? "").lowercased()
+        let disp = (v.DisplayTitle ?? "").uppercased()
+        let transfer = (v.ColorTransfer ?? "").lowercased()
+        // Servers spell Dolby Vision several ways ("Dolby Vision",
+        // "DOVI", "DOVIWithHDR10", ...). Match loosely on any of the
+        // three text fields or the badge silently disappears.
+        let dvText = [rangeType, range, disp].contains {
+            $0.contains("DOLBY") || $0.contains("VISION") || $0.contains("DOVI")
+        }
+        if dvText || profile.contains("dvhe") || profile.contains("dvav") || profile.contains("dvh1") {
+            return .dolbyVision
+        }
+        if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+")
+            || range == "HDR10" || rangeType == "HDR10" || transfer == "smpte2084" {
+            return .hdrPQ
+        }
+        if range == "HLG" || transfer == "arib-std-b67" {
+            return .hlg
+        }
+        if range == "SDR" || rangeType == "SDR" {
+            return .sdr
+        }
+        return .unknown
+    }
+
     private func computeBadges(_ item: EmbyItem) -> [String] {
         guard let streams = item.MediaSources?.first?.MediaStreams else { return [] }
         var out: [String] = []
         let videos = streams.filter { $0.type == "Video" }
         let v = videos.max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
         if let v {
-            let rangeType = (v.VideoRangeType ?? "").uppercased()
-            let range = (v.VideoRange ?? "").uppercased()
-            let profile = (v.Profile ?? "").lowercased()
-            let disp = (v.DisplayTitle ?? "").uppercased()
-            let transfer = (v.ColorTransfer ?? "").lowercased()
-            if rangeType.hasPrefix("DOVI") || range == "DOVI" || profile.contains("dvhe") || profile.contains("dvav") || disp.contains("DOVI") {
+            switch serverDynamicRange(v) {
+            case .dolbyVision:
                 out.append("杜比视界")
-            } else if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+") {
-                out.append("HDR10+")
-            } else if range == "HDR10" || rangeType == "HDR10" || transfer == "smpte2084" {
-                out.append("HDR10")
-            } else if range == "HLG" || transfer == "arib-std-b67" {
+            case .hdrPQ:
+                let rangeType = (v.VideoRangeType ?? "").uppercased()
+                let disp = (v.DisplayTitle ?? "").uppercased()
+                if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+") {
+                    out.append("HDR10+")
+                } else {
+                    out.append("HDR10")
+                }
+            case .hlg:
                 out.append("HLG")
+            case .sdr, .unknown:
+                break
             }
             let w = v.Width ?? item.Width ?? 0
             let h = v.Height ?? item.Height ?? 0
@@ -1537,21 +1573,52 @@ struct PlayerScreen: View {
         let ns = player.naturalSize
         if ns.width > 0, ns.height > 0 {
             let w = Int(ns.width), h = Int(ns.height)
+            var label: String
             if h >= 2000 || w >= 3800 {
-                resolutionLabel = "4K"
+                label = "4K"
             } else if h >= 1000 || w >= 1900 {
-                resolutionLabel = "1080P"
+                label = "1080P"
             } else if h >= 700 || w >= 1200 {
-                resolutionLabel = "720P"
+                label = "720P"
             } else {
-                resolutionLabel = "\(h)P"
+                label = "\(h)P"
             }
+            switch resolvedDynamicRange(player: player) {
+            case .dolbyVision: label += " 杜比视界"
+            case .hdrPQ: label += " HDR"
+            case .hlg: label += " HLG"
+            case .sdr, .unknown: break
+            }
+            resolutionLabel = label
         }
         audioTracks = player.tracks(mediaType: .audio)
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
-        PLog.add(.tracks, "tracks refreshed audio=\(audioTracks.count) subtitleTracks=\(subtitleTracks.count) subtitleInfos=\(subtitleInfos.count) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+        PLog.add(.tracks, "tracks refreshed audio=\(audioTracks.count) subtitleTracks=\(subtitleTracks.count) subtitleInfos=\(subtitleInfos.count) label=\(resolutionLabel) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+    }
+
+    /// Dynamic range for the status pill. mpv's own measurement
+    /// wins, with one exception: Dolby Vision carried as RPU side
+    /// data on an HEVC stream (the usual MKV case) has no dvh*
+    /// codec tag, so mpv measures it as generic PQ HDR while the
+    /// server metadata (already rendered into mediaBadges by
+    /// computeBadges) does know it's Dolby Vision — a server Dolby
+    /// Vision verdict therefore outranks mpv's .hdrPQ / .unknown,
+    /// and is the fallback for everything else mpv can't tell yet.
+    private func resolvedDynamicRange(player: MPVPlayer) -> MPVDynamicRange {
+        let measured = player.dynamicRange
+        if mediaBadges.contains("杜比视界"), measured == .hdrPQ || measured == .unknown {
+            return .dolbyVision
+        }
+        if measured != .unknown { return measured }
+        if mediaBadges.contains("HDR10+") || mediaBadges.contains("HDR10") {
+            return .hdrPQ
+        }
+        if mediaBadges.contains("HLG") {
+            return .hlg
+        }
+        return .unknown
     }
 
     private func reloadTracksSoon() {
