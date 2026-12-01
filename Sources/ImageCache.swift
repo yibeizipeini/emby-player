@@ -3,8 +3,9 @@ import CryptoKit
 
 /// 图片两级缓存（内存 + 磁盘）：TMDB 封面原图动不动几 MB，
 /// AsyncImage 每次进页面都重新下载，慢不说、抖一下就黑屏。
-/// 这里把下载过的图落盘到 Caches 目录（上限约 250MB，
-/// 超了按最久未用删到 200MB），下次进同一部片详情页秒出。
+/// 这里把下载过的图落盘到 Caches 目录长期保留、不自动清理，
+/// 只有用户在设置里手动点清理才清（他 2026-12-01 定：为的是
+/// 减少重复请求和流量），下次进同一部片详情页秒出。
 final class ImageCacheStore {
     static let shared = ImageCacheStore()
 
@@ -25,16 +26,13 @@ final class ImageCacheStore {
         return dir.appendingPathComponent(name)
     }
 
-    /// Memory first, then disk (a disk hit also refreshes the
-    /// file's mtime so the trim keeps recently used art).
+    /// Memory first, then disk.
     func cachedImage(for url: URL) -> UIImage? {
         if let img = mem.object(forKey: url as NSURL) { return img }
         let f = diskURL(for: url)
         guard let data = try? Data(contentsOf: f),
               let img = UIImage(data: data) else { return nil }
         mem.setObject(img, forKey: url as NSURL)
-        try? FileManager.default.setAttributes(
-            [.modificationDate: Date()], ofItemAtPath: f.path)
         return img
     }
 
@@ -44,35 +42,32 @@ final class ImageCacheStore {
               let img = UIImage(data: data) else { return nil }
         mem.setObject(img, forKey: url as NSURL)
         let f = diskURL(for: url)
-        ioQueue.async { [weak self] in
+        ioQueue.async {
             try? data.write(to: f, options: .atomic)
-            self?.trim()
         }
         return img
     }
 
-    /// Cap the disk cache at ~250 MB; evict least-recently-used
-    /// files down to ~200 MB.
-    private func trim() {
+    /// Total bytes currently held in the disk tier (the Settings
+    /// page shows this as part of its cache size).
+    func diskUsage() -> Int64 {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
-        ) else { return }
-        var entries: [(url: URL, size: Int, date: Date)] = []
-        var total = 0
-        for f in files {
-            let v = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let size = v?.fileSize ?? 0
-            total += size
-            entries.append((f, size, v?.contentModificationDate ?? .distantPast))
+            at: dir, includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return 0 }
+        return files.reduce(Int64(0)) { acc, f in
+            acc + Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
         }
-        let cap = 250 * 1024 * 1024
-        guard total > cap else { return }
-        let target = 200 * 1024 * 1024
-        for e in entries.sorted(by: { $0.date < $1.date }) {
-            if total <= target { break }
-            try? fm.removeItem(at: e.url)
-            total -= e.size
+    }
+
+    /// Manual clear only (the Settings button): empties both
+    /// tiers. Nothing else in the app deletes disk-cached art —
+    /// no size cap, no eviction, no clear-on-exit.
+    func clearAll() {
+        mem.removeAllObjects()
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for f in files { try? fm.removeItem(at: f) }
         }
     }
 }
@@ -112,6 +107,45 @@ struct CachedImageView: View {
                 }
                 image = await ImageCacheStore.shared.load(url: fallbackURL)
             }
+        }
+    }
+}
+
+/// AsyncImage-shaped view backed by ImageCacheStore, so every
+/// surface that shows remote art (posters, logos, stills, people,
+/// episode thumbs) reuses the persistent disk cache instead of
+/// going through URLCache and re-downloading on every visit.
+struct CachedAsyncImage<Content: View, Placeholder: View>: View {
+    let url: URL?
+    let content: (Image) -> Content
+    let placeholder: () -> Placeholder
+
+    @State private var image: UIImage?
+
+    init(url: URL?,
+         @ViewBuilder content: @escaping (Image) -> Content,
+         @ViewBuilder placeholder: @escaping () -> Placeholder) {
+        self.url = url
+        self.content = content
+        self.placeholder = placeholder
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                content(Image(uiImage: image))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+            if let hit = ImageCacheStore.shared.cachedImage(for: url) {
+                image = hit
+                return
+            }
+            image = await ImageCacheStore.shared.load(url: url)
         }
     }
 }

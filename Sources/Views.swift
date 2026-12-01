@@ -436,13 +436,11 @@ struct TitleLogoView: View {
 
     var body: some View {
         if let logoURL {
-            AsyncImage(url: logoURL) { phase in
-                if let img = phase.image {
-                    img.resizable().scaledToFit()
-                        .shadow(color: onPageBackground ? .black.opacity(0.45) : .clear, radius: 8, x: 0, y: 2)
-                } else {
-                    fallbackText
-                }
+            CachedAsyncImage(url: logoURL) { img in
+                img.resizable().scaledToFit()
+                    .shadow(color: onPageBackground ? .black.opacity(0.45) : .clear, radius: 8, x: 0, y: 2)
+            } placeholder: {
+                fallbackText
             }
             .frame(height: height)
             .frame(maxWidth: 320)
@@ -516,12 +514,10 @@ struct HeroCell: View {
             // 中间一条，主体常被切到边上（他 2026-11-30 截图说别扭）。
             // 布局尺寸不变，图源是竖版海报（2:3、构图天生居中）
             .overlay {
-                AsyncImage(url: posterURL) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Color.black
-                    }
+                CachedAsyncImage(url: posterURL) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    Color.black
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -905,13 +901,10 @@ struct PosterCell: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 if let url = tmdbPoster ?? client.imageURL(item) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFill()
-                        default:
-                            Color(UIColor.label).opacity(0.12)
-                        }
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(UIColor.label).opacity(0.12)
                     }
                     .frame(width: 110, height: 165)
                     .clipped()
@@ -1240,13 +1233,10 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack {
                     if let imageURL {
-                        AsyncImage(url: imageURL) { phase in
-                            switch phase {
-                            case .success(let img):
-                                img.resizable().scaledToFill()
-                            default:
-                                Color(UIColor.label).opacity(0.10)
-                            }
+                        CachedAsyncImage(url: imageURL) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: {
+                            Color(UIColor.label).opacity(0.10)
                         }
                     } else {
                         Color(UIColor.label).opacity(0.10)
@@ -1282,13 +1272,10 @@ struct DetailView: View {
                             Button {
                                 stillViewer = StillViewerTarget(urls: stills, index: idx)
                             } label: {
-                                AsyncImage(url: u) { phase in
-                                    switch phase {
-                                    case .success(let img):
-                                        img.resizable().scaledToFill()
-                                    default:
-                                        Color(UIColor.label).opacity(0.10)
-                                    }
+                                CachedAsyncImage(url: u) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(UIColor.label).opacity(0.10)
                                 }
                                 .frame(width: 240, height: 135)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -1682,13 +1669,10 @@ struct StillViewer: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $page) {
                 ForEach(Array(urls.enumerated()), id: \.offset) { idx, u in
-                    AsyncImage(url: u) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFit()
-                        default:
-                            ProgressView().tint(.white)
-                        }
+                    CachedAsyncImage(url: u) { img in
+                        img.resizable().scaledToFit()
+                    } placeholder: {
+                        ProgressView().tint(.white)
                     }
                     .tag(idx)
                 }
@@ -1787,13 +1771,10 @@ struct PersonCell: View {
         VStack(spacing: 6) {
             Group {
                 if let url = client.personImageURL(person) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFill()
-                        default:
-                            placeholder
-                        }
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        placeholder
                     }
                 } else {
                     placeholder
@@ -1892,12 +1873,10 @@ struct PersonView: View {
         HStack(alignment: .top, spacing: 16) {
             Group {
                 if let url = detail?.profileURL ?? person.remoteImageURL.flatMap(URL.init(string:)) ?? client.personImageURL(person) {
-                    AsyncImage(url: url) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFill()
-                        } else {
-                            avatarPlaceholder
-                        }
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        avatarPlaceholder
                     }
                 } else {
                     avatarPlaceholder
@@ -2023,13 +2002,10 @@ struct TMDBWorkCell: View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
                 if let url = work.posterURL {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFill()
-                        default:
-                            Color(UIColor.label).opacity(0.12)
-                        }
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(UIColor.label).opacity(0.12)
                     }
                 } else {
                     Color(UIColor.label).opacity(0.12)
@@ -2071,13 +2047,10 @@ struct EpisodeCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
                 if let url = client.imageURL(episode, maxHeight: 300) ?? tmdbStill {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFill()
-                        default:
-                            Color(UIColor.label).opacity(0.12)
-                        }
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(UIColor.label).opacity(0.12)
                     }
                 } else {
                     Color(UIColor.label).opacity(0.12)
@@ -2640,7 +2613,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.60")
+                        Text("版本 2.61")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -2666,10 +2639,12 @@ struct SettingsView: View {
 
     private func refreshCacheSize() {
         let bytes = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
+            + ImageCacheStore.shared.diskUsage()
         cacheSizeText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private func clearCache() {
+        ImageCacheStore.shared.clearAll()
         URLCache.shared.removeAllCachedResponses()
         WKWebsiteDataStore.default().removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),

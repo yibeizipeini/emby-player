@@ -442,7 +442,7 @@ struct PlayerScreen: View {
                     .font(.footnote).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .frame(width: 64)
+                    .frame(width: 64, alignment: .leading)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
                 GeometryReader { geo in
                     let w = geo.size.width
@@ -491,7 +491,7 @@ struct PlayerScreen: View {
                     .font(.footnote).bold().monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .frame(width: 64)
+                    .frame(width: 64, alignment: .trailing)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
         }
@@ -1401,16 +1401,13 @@ struct PlayerScreen: View {
     }
 
     private func episodeThumb(_ ep: EmbyItem) -> some View {
-        AsyncImage(url: client.imageURL(ep, maxHeight: 160)) { phase in
-            switch phase {
-            case .success(let img):
-                img.resizable().scaledToFill()
-            default:
-                ZStack {
-                    Color.white.opacity(0.12)
-                    Image(systemName: "play.rectangle")
-                        .foregroundColor(.white.opacity(0.5))
-                }
+        CachedAsyncImage(url: client.imageURL(ep, maxHeight: 160)) { img in
+            img.resizable().scaledToFill()
+        } placeholder: {
+            ZStack {
+                Color.white.opacity(0.12)
+                Image(systemName: "play.rectangle")
+                    .foregroundColor(.white.opacity(0.5))
             }
         }
         .frame(width: 104, height: 58)
