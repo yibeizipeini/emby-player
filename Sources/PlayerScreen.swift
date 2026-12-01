@@ -1846,6 +1846,7 @@ struct PlayerScreen: View {
         if let credits = skipCreditsStart, time >= credits - 1 {
             creditsSuppressed = true
             pendingCreditsSkip = false
+            PLog.add(.player, "user seek into credits (\(time) >= \(credits)), auto-advance suppressed")
         }
         seek(to: time)
     }
