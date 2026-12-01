@@ -70,7 +70,9 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     let ParentIndexNumber: Int?
     let ProductionYear: Int?
     let ImageTags: [String: String]?
-    let UserData: ItemUserData?
+    // var (not let): the mark menu patches the local copy first so
+    // the UI reacts instantly, then syncs (see ItemUserDataMenu).
+    var UserData: ItemUserData?
     let People: [EmbyPerson]?
     let Genres: [String]?
     let CollectionType: String?
@@ -91,9 +93,9 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
     }
 
     struct ItemUserData: Decodable, Hashable {
-        let PlaybackPositionTicks: Int64?
-        let Played: Bool?
-        let PlayedPercentage: Double?
+        var PlaybackPositionTicks: Int64?
+        var Played: Bool?
+        var PlayedPercentage: Double?
         let IsFavorite: Bool?
         let LastPlayedDate: String?
     }
@@ -854,6 +856,41 @@ actor TMDBClient {
               let u = URL(string: "https://image.tmdb.org/t/p/w500" + path) else { return nil }
         logoCache[item.Id] = u
         return u
+    }
+
+    /// Production company / broadcast network for the Continue
+    /// Watching list cards (he asked for it 2026-12-01: "右上角应
+    /// 该是制作公司"): TMDB details — TV takes networks[0], movies
+    /// the first production company that has a logo (else the
+    /// first company). Returns the name too, so the card can fall
+    /// back to text when TMDB has no logo artwork.
+    struct TMDBStudio {
+        let name: String
+        let logoURL: URL?
+    }
+
+    private var studioCache: [String: TMDBStudio] = [:]
+
+    func fetchStudio(for item: EmbyItem) async -> TMDBStudio? {
+        if let hit = studioCache[item.Id] { return hit }
+        guard !apiKey.isEmpty else { return nil }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
+        guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url,
+              let data = await tmdbData(for: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let entries = (obj[mediaType == "tv" ? "networks" : "production_companies"] as? [[String: Any]]) ?? []
+        guard !entries.isEmpty else { return nil }
+        let chosen = entries.first { ($0["logo_path"] as? String) != nil } ?? entries[0]
+        guard let name = chosen["name"] as? String, !name.isEmpty else { return nil }
+        let logoURL = (chosen["logo_path"] as? String).map { URL(string: "https://image.tmdb.org/t/p/w185" + $0) } ?? nil
+        let studio = TMDBStudio(name: name, logoURL: logoURL)
+        studioCache[item.Id] = studio
+        return studio
     }
 
     private var posterCache: [String: URL] = [:]
