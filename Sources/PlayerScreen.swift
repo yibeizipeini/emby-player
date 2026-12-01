@@ -123,6 +123,13 @@ struct PlayerScreen: View {
     @State private var pendingCreditsSkip = false
     @State private var creditsSkipDeclined = false
     @State private var creditsSuppressed = false
+    // Up-next countdown (his ask, 2026-12-01): episodes only,
+    // never movies — in the last 15 seconds a top-right pill
+    // counts down to the next episode. Resolved lazily once the
+    // remaining time drops under 30s; the last episode of a
+    // series resolves to nil and no pill ever shows.
+    @State private var upNextItem: EmbyItem?
+    @State private var upNextChecked = false
     // Post-skip confirmation toast (top-right, non-interactive).
     @State private var skipToastText: String?
     @State private var skipToastTask: Task<Void, Never>?
@@ -283,6 +290,31 @@ struct PlayerScreen: View {
                         .glassEffect(.clear, in: Capsule())
                 }
                 .padding(.top, 12)
+                .padding(.trailing, 16)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+            if upNextItem != nil, upNextRemaining <= 15, upNextRemaining > 0, !didAutoAdvance {
+                // Up-next countdown pill, second row in the same
+                // top-right corner (the pending-skip capsule and
+                // the toast live on the first row).
+                HStack {
+                    Spacer()
+                    HStack(spacing: 7) {
+                        Text("即将播放下一集")
+                            .font(.subheadline).bold()
+                        Text("\(Int(upNextRemaining.rounded(.up)))s")
+                            .font(.subheadline).bold().monospacedDigit()
+                            .foregroundColor(.white.opacity(0.75))
+                    }
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassEffect(.clear, in: Capsule())
+                }
+                .padding(.top, 58)
                 .padding(.trailing, 16)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
@@ -483,6 +515,13 @@ struct PlayerScreen: View {
             return "第\(n)集 · \(currentItem.Name)"
         }
         return currentItem.Name
+    }
+
+    /// Seconds left of the current file, following the drag
+    /// position while scrubbing (the same position the time
+    /// labels show).
+    private var upNextRemaining: Double {
+        totalTime - (isSeeking ? sliderValue : currentTime)
     }
 
     private var bottomArea: some View {
@@ -1595,6 +1634,28 @@ struct PlayerScreen: View {
     /// to the end, roll straight into the next one — no trip back
     /// to the detail page. Fires once per episode end; on the last
     /// episode (or a movie) it simply stays on the end screen.
+    /// One lazy lookup per episode for the up-next countdown:
+    /// the episode after the current one in its series, or nil
+    /// when this is the last one (or the lookup fails). Guarded
+    /// by the item id so a late answer never lands on the next
+    /// episode's screen.
+    private func resolveUpNext() async {
+        let forId = currentItem.Id
+        if episodesSeriesId != currentItem.SeriesId || episodes.isEmpty {
+            var sid = currentItem.SeriesId
+            if sid == nil {
+                sid = try? await client.fetchItemDetail(id: currentItem.Id).SeriesId
+            }
+            guard let sid, let eps = try? await client.fetchEpisodes(seriesId: sid) else { return }
+            episodes = eps
+            episodesSeriesId = sid
+        }
+        guard currentItem.Id == forId,
+              let idx = episodes.firstIndex(where: { $0.Id == forId }),
+              idx + 1 < episodes.count else { return }
+        upNextItem = episodes[idx + 1]
+    }
+
     private func autoPlayNext() {
         guard !didAutoAdvance, currentItem.type == "Episode" else { return }
         didAutoAdvance = true
@@ -1833,20 +1894,37 @@ struct PlayerScreen: View {
     /// A seek the USER asked for (slider, double-tap, swipe, ±10s
     /// buttons). If he deliberately drags INTO the intro or the
     /// credits, that is his choice: suppress the auto action for
-    /// that segment this episode, or the player snatches the
-    /// playhead away the moment he lets go (his report,
-    /// 2026-12-01: "一拖到后面就自己跳过了，都不让我手动拖到
-    /// 片尾那里"). Programmatic seeks (the skip itself, restart)
-    /// keep using seek(to:) and never suppress anything.
+    /// that segment, or the player snatches the playhead away the
+    /// moment he lets go (his report, 2026-12-01: "一拖到后面就
+    /// 自己跳过了，都不让我手动拖到片尾那里"). The suppression
+    /// is NOT an episode-long latch (he rejected that the same
+    /// evening, "不能这样"): dragging back to before the
+    /// segment's preview window (start - 5s) re-arms the auto
+    /// action, so playing through naturally skips again.
+    /// Programmatic seeks (the skip itself, restart) keep using
+    /// seek(to:) and never touch these flags.
     private func userSeek(to time: Double) {
-        if let intro = skipIntroRange, time >= intro.start {
-            didSkipIntro = true
-            pendingIntroSkip = false
+        if let intro = skipIntroRange {
+            if time >= intro.start {
+                didSkipIntro = true
+                pendingIntroSkip = false
+            } else if time < intro.start - 5 {
+                didSkipIntro = false
+                pendingIntroSkip = false
+            }
         }
-        if let credits = skipCreditsStart, time >= credits - 1 {
-            creditsSuppressed = true
-            pendingCreditsSkip = false
-            PLog.add(.player, "user seek into credits (\(time) >= \(credits)), auto-advance suppressed")
+        if let credits = skipCreditsStart {
+            if time >= credits - 1 {
+                creditsSuppressed = true
+                pendingCreditsSkip = false
+                PLog.add(.player, "user seek into credits (\(time) >= \(credits)), auto-advance suppressed")
+            } else if time < credits - 5 {
+                if creditsSuppressed {
+                    PLog.add(.player, "user seek back before credits (\(time) < \(credits - 5)), auto-advance re-armed")
+                }
+                creditsSuppressed = false
+                pendingCreditsSkip = false
+            }
         }
         seek(to: time)
     }
@@ -2107,6 +2185,13 @@ struct PlayerScreen: View {
                     pendingCreditsSkip = true
                 }
             }
+            // Up-next countdown: resolve the next episode once
+            // the tail is near (checked once per item).
+            if currentItem.type == "Episode", total > 0,
+               current > 0, total - current <= 30, !upNextChecked {
+                upNextChecked = true
+                Task { await resolveUpNext() }
+            }
         }
         client.reportPlaying(itemId: currentItem.Id)
         loadSkipSegments(for: currentItem)
@@ -2136,6 +2221,8 @@ struct PlayerScreen: View {
         pendingCreditsSkip = false
         creditsSkipDeclined = false
         creditsSuppressed = false
+        upNextItem = nil
+        upNextChecked = false
         guard skipSegmentsEnabled, item.type == "Episode" || item.type == "Movie" else { return }
         Task {
             guard let tmdbId = await TMDBClient.shared.tmdbId(for: item) else { return }

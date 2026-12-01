@@ -973,20 +973,44 @@ extension View {
     }
 }
 
+/// Which item's long-press menu is open, app-wide. Exactly one
+/// menu at a time: per-cell @State let several stay open at
+/// once in the grids (and leaked onto recycled cells) — his
+/// screenshot from the Continue Watching page showed three
+/// menus open together (2026-12-01: "不能同时弹出那么多框，
+/// 只能弹出一个").
+final class ItemMenuCoordinator: ObservableObject {
+    static let shared = ItemMenuCoordinator()
+    @Published var openItemId: String?
+}
+
 private struct ItemUserDataMenu: ViewModifier {
     let item: EmbyItem
     let client: EmbyClient
-    @State private var showMenu = false
+    @ObservedObject private var coordinator = ItemMenuCoordinator.shared
+    @State private var cardWidth: CGFloat = 0
 
+    private var showMenu: Bool { coordinator.openItemId == item.Id }
     private var hasResume: Bool { item.resumeTicks > 0 }
     // Panel height: one 37pt row per action + divider + padding.
     private var panelHeight: CGFloat { hasResume ? 93 : 52 }
 
+    private func setMenu(_ open: Bool) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            coordinator.openItemId = open ? item.Id : nil
+        }
+    }
+
     func body(content: Content) -> some View {
         content
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { cardWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, w in cardWidth = w }
+            })
             .onLongPressGesture(minimumDuration: 0.45) {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { showMenu = true }
+                setMenu(true)
             }
             .zIndex(showMenu ? 100 : 0)
             // Fully custom overlay, NOT a system popover: the popover
@@ -996,19 +1020,24 @@ private struct ItemUserDataMenu: ViewModifier {
             // 玻璃，里面不要加啥灰蒙蒙的"). One single .glassEffect
             // surface, same as the player's panels. The oversized
             // clear layer is the tap-outside-to-dismiss catcher.
+            // Direction: the panel pops UPWARD from the card's top
+            // edge — anchored below at first, but hanging under the
+            // card it sat on the title/subtitle lines and the glass
+            // refraction garbled them (his screenshot, 2026-12-01:
+            // "液态玻璃往上面弹出，别朝下").
             .overlay {
                 if showMenu {
                     Color.clear
                         .frame(width: 2400, height: 2400)
                         .contentShape(Rectangle())
-                        .onTapGesture { showMenu = false }
+                        .onTapGesture { setMenu(false) }
                 }
             }
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .top) {
                 if showMenu {
                     menuPanel
-                        .offset(y: panelHeight - 10)
-                        .transition(.opacity.combined(with: .scale(0.92, anchor: .top)))
+                        .offset(y: -(panelHeight - 10))
+                        .transition(.opacity.combined(with: .scale(0.92, anchor: .bottom)))
                 }
             }
     }
@@ -1016,7 +1045,7 @@ private struct ItemUserDataMenu: ViewModifier {
     private var menuPanel: some View {
         VStack(spacing: 2) {
             Button {
-                showMenu = false
+                setMenu(false)
                 let target = item.UserData?.Played != true
                 Task {
                     try? await client.setPlayed(itemId: item.Id, played: target)
@@ -1030,7 +1059,7 @@ private struct ItemUserDataMenu: ViewModifier {
             if hasResume {
                 Divider().padding(.horizontal, 12)
                 Button {
-                    showMenu = false
+                    setMenu(false)
                     Task {
                         try? await client.clearResume(itemId: item.Id)
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
@@ -1041,7 +1070,10 @@ private struct ItemUserDataMenu: ViewModifier {
             }
         }
         .padding(6)
-        .frame(width: 230)
+        // Never wider than the card itself: at a fixed 230 the
+        // panel spilled into the neighbouring column in the
+        // two-column grids (same screenshot).
+        .frame(width: min(230, cardWidth > 0 ? cardWidth : 230))
         .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20))
     }
 
@@ -2738,7 +2770,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.65")
+                        Text("版本 2.66")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
