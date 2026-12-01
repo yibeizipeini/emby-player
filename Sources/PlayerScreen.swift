@@ -10,6 +10,7 @@ import MediaPlayer
 final class PlaybackProgressBox {
     var seconds: Double = 0
     var total: Double = 0
+    var buffered: Double = 0
     var stoppedReported = false
 }
 
@@ -61,6 +62,7 @@ struct PlayerScreen: View {
     @State private var playerState: MPVPlayerState = .initialized
     @State private var currentTime: Double = 0
     @State private var totalTime: Double = 0
+    @State private var bufferedTime: Double = 0
     @State private var sliderValue: Double = 0
     @State private var isSeeking = false
     @State private var showControls = true
@@ -102,6 +104,27 @@ struct PlayerScreen: View {
     @State private var mediaBadges: [String] = []
     @State private var episodes: [EmbyItem] = []
     @State private var episodesSeriesId: String?
+    // Auto-advance to the next episode fires once per episode end;
+    // switchEpisode clears it for the new episode.
+    @State private var didAutoAdvance = false
+    // TheIntroDB skip segments for the current item (he asked for
+    // the hookup 2026-12-01): intro is auto-skipped once, reaching
+    // the credits start hands over to auto-play-next.
+    @AppStorage("skip_segments_enabled") private var skipSegmentsEnabled = true
+    @State private var skipIntroRange: (start: Double, end: Double)?
+    @State private var skipCreditsStart: Double?
+    @State private var didSkipIntro = false
+    // 预告式 (he chose it 2026-12-01): a few seconds BEFORE the
+    // segment, a tappable glass capsule appears top-right; doing
+    // nothing lets the skip fire on time, tapping cancels this
+    // one skip. Declines are per-episode and reset on item change.
+    @State private var pendingIntroSkip = false
+    @State private var introSkipDeclined = false
+    @State private var pendingCreditsSkip = false
+    @State private var creditsSkipDeclined = false
+    // Post-skip confirmation toast (top-right, non-interactive).
+    @State private var skipToastText: String?
+    @State private var skipToastTask: Task<Void, Never>?
     @State private var episodesError: String?
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
@@ -168,6 +191,9 @@ struct PlayerScreen: View {
                         reloadTracks()
                         reloadTracksSoon()
                     }
+                    if state == .playedToTheEnd {
+                        autoPlayNext()
+                    }
                 }
                 .ignoresSafeArea()
             // Gesture surface: a clear layer above the player that owns
@@ -206,6 +232,57 @@ struct PlayerScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .glassEffect(.clear, in: Capsule())
+            }
+            if pendingIntroSkip || pendingCreditsSkip {
+                // 预告式 notice: tappable — a tap cancels this one
+                // skip; no tap and the skip fires on schedule.
+                HStack {
+                    Spacer()
+                    Button {
+                        if pendingIntroSkip {
+                            pendingIntroSkip = false
+                            introSkipDeclined = true
+                            PLog.add(.player, "intro skip declined by tap")
+                        } else {
+                            pendingCreditsSkip = false
+                            creditsSkipDeclined = true
+                            PLog.add(.player, "credits skip declined by tap")
+                        }
+                    } label: {
+                        Text(pendingIntroSkip ? "即将跳过片头 · 点按取消" : "即将播下一集 · 点按取消")
+                            .font(.subheadline).bold()
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .glassEffect(.clear, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 12)
+                .padding(.trailing, 16)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .transition(.opacity)
+            }
+            if let toast = skipToastText {
+                // Post-skip confirmation, same corner, purely
+                // informational and never intercepts touches.
+                HStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.subheadline).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .glassEffect(.clear, in: Capsule())
+                }
+                .padding(.top, 12)
+                .padding(.trailing, 16)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
             if let icon = gestureLevelIcon {
                 VStack(spacing: 7) {
@@ -447,10 +524,17 @@ struct PlayerScreen: View {
                 GeometryReader { geo in
                     let w = geo.size.width
                     let frac = CGFloat(min(max(sliderValue / max(totalTime, 1), 0), 1))
+                    let bufferedFrac = CGFloat(min(max(bufferedTime / max(totalTime, 1), 0), 1))
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.white.opacity(0.28))
                             .frame(height: isSeeking ? 7 : 5)
+                        // Buffered stretch (he 2026-12-01: 进度条要
+                        // 能看到缓存到哪): lighter white running
+                        // ahead of the played fill.
+                        Capsule()
+                            .fill(Color.white.opacity(0.45))
+                            .frame(width: w * bufferedFrac, height: isSeeking ? 7 : 5)
                         Capsule()
                             .fill(Color.white)
                             .frame(width: w * frac, height: isSeeking ? 7 : 5)
@@ -1450,6 +1534,7 @@ struct PlayerScreen: View {
         let box = progress.box
         box.seconds = 0
         box.total = 0
+        box.buffered = 0
         box.stoppedReported = false
         audioTracks = []
         subtitleTracks = []
@@ -1457,12 +1542,39 @@ struct PlayerScreen: View {
         playerState = .initialized
         currentTime = 0
         totalTime = 0
+        bufferedTime = 0
         sliderValue = 0
+        didAutoAdvance = false
         currentItem = ep
         resolutionLabel = ""
         setupReporting()
         refreshBadges(for: ep)
         pokeControls()
+    }
+
+    /// Binge flow (he picked it 2026-12-01): when an episode plays
+    /// to the end, roll straight into the next one — no trip back
+    /// to the detail page. Fires once per episode end; on the last
+    /// episode (or a movie) it simply stays on the end screen.
+    private func autoPlayNext() {
+        guard !didAutoAdvance, currentItem.type == "Episode" else { return }
+        didAutoAdvance = true
+        Task {
+            if episodesSeriesId != currentItem.SeriesId || episodes.isEmpty {
+                var sid = currentItem.SeriesId
+                if sid == nil {
+                    sid = try? await client.fetchItemDetail(id: currentItem.Id).SeriesId
+                }
+                guard let sid, let eps = try? await client.fetchEpisodes(seriesId: sid) else { return }
+                episodes = eps
+                episodesSeriesId = sid
+            }
+            guard let idx = episodes.firstIndex(where: { $0.Id == currentItem.Id }),
+                  idx + 1 < episodes.count else { return }
+            let next = episodes[idx + 1]
+            PLog.add(.episodes, "autoplay next -> \(next.Id) \(next.Name)")
+            switchEpisode(next)
+        }
     }
 
     // MARK: - Media badges (HDR / Dolby / resolution / codec / audio)
@@ -1884,16 +1996,100 @@ struct PlayerScreen: View {
 
     private func setupReporting() {
         let box = progress.box
-        coordinator.onPlay = { current, total in
+        coordinator.onPlay = { current, total, buffered in
             box.seconds = current
             box.total = total
+            box.buffered = buffered
             currentTime = current
             totalTime = total
+            bufferedTime = buffered
             if !isSeeking {
                 sliderValue = current
             }
+            // TheIntroDB segments, 预告式: the notice capsule shows
+            // ~5s ahead; untouched, the skip fires when the segment
+            // starts; tapped, this one skip is cancelled. Resuming
+            // INTO a segment skips it right away (no "before" left).
+            if !isSeeking, let intro = skipIntroRange, !didSkipIntro, !introSkipDeclined {
+                if pendingIntroSkip {
+                    if current >= intro.start {
+                        pendingIntroSkip = false
+                        didSkipIntro = true
+                        PLog.add(.player, "skip intro \(intro.start)->\(intro.end)")
+                        seek(to: intro.end)
+                        showSkipToast("已跳过片头")
+                    } else if current < intro.start - 6 || current > intro.end {
+                        pendingIntroSkip = false
+                    }
+                } else if current >= intro.start, current < intro.end - 0.5 {
+                    didSkipIntro = true
+                    PLog.add(.player, "skip intro (resumed inside) \(intro.start)->\(intro.end)")
+                    seek(to: intro.end)
+                    showSkipToast("已跳过片头")
+                } else if current >= intro.start - 5, current < intro.start {
+                    pendingIntroSkip = true
+                }
+            }
+            if !isSeeking, let credits = skipCreditsStart, current > 0,
+               currentItem.type == "Episode", !didAutoAdvance, !creditsSkipDeclined {
+                if pendingCreditsSkip {
+                    if current >= credits {
+                        pendingCreditsSkip = false
+                        PLog.add(.player, "credits reached, autoplay next")
+                        autoPlayNext()
+                    } else if current < credits - 6 {
+                        pendingCreditsSkip = false
+                    }
+                } else if current >= credits {
+                    autoPlayNext()
+                } else if current >= credits - 5 {
+                    pendingCreditsSkip = true
+                }
+            }
         }
         client.reportPlaying(itemId: currentItem.Id)
+        loadSkipSegments(for: currentItem)
+    }
+
+    /// Show the top-right glass toast for ~2.5 seconds; a second
+    /// skip replaces the text and restarts the clock.
+    private func showSkipToast(_ text: String) {
+        skipToastTask?.cancel()
+        withAnimation { skipToastText = text }
+        skipToastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation { skipToastText = nil }
+        }
+    }
+
+    /// One TheIntroDB lookup per played item. A miss (series not in
+    /// the community database) leaves both ranges empty and nothing
+    /// changes on screen.
+    private func loadSkipSegments(for item: EmbyItem) {
+        skipIntroRange = nil
+        skipCreditsStart = nil
+        didSkipIntro = false
+        pendingIntroSkip = false
+        introSkipDeclined = false
+        pendingCreditsSkip = false
+        creditsSkipDeclined = false
+        guard skipSegmentsEnabled, item.type == "Episode" || item.type == "Movie" else { return }
+        Task {
+            guard let tmdbId = await TMDBClient.shared.tmdbId(for: item) else { return }
+            let durationMs = item.RunTimeTicks.map { Int($0 / 10_000) }
+            let segs = await IntroDBClient.shared.segments(
+                tmdbId: tmdbId,
+                season: item.type == "Episode" ? item.ParentIndexNumber : nil,
+                episode: item.type == "Episode" ? item.IndexNumber : nil,
+                durationMs: durationMs)
+            guard currentItem.Id == item.Id, let segs else { return }
+            if segs.introEnd > 0 {
+                skipIntroRange = (segs.introStart, segs.introEnd)
+            }
+            skipCreditsStart = segs.creditsStart
+            PLog.add(.player, "introdb intro=\(segs.introEnd > 0 ? "\(segs.introStart)-\(segs.introEnd)" : "none") credits=\(segs.creditsStart.map { "\($0)" } ?? "none")")
+        }
     }
 
     private func reportProgress() {

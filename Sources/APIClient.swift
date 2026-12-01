@@ -389,6 +389,23 @@ final class EmbyClient: ObservableObject {
         }
     }
 
+    /// Drop an item out of Continue Watching WITHOUT marking it
+    /// played: zero the saved position and clear the played flag
+    /// through the user-data update endpoint.
+    func clearResume(itemId: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "Played": false,
+            "PlaybackPositionTicks": 0,
+            "PlayedPercentage": 0,
+        ])
+        let req = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/UserData", method: "POST", body: body)
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
+        }
+    }
+
     // MARK: - Library
 
     func fetchViews() async throws -> [EmbyItem] {
@@ -847,6 +864,24 @@ actor TMDBClient {
     /// w500 在大屏上糊（他 2026-11-30 指出不清晰）
     /// textless=true 时优先选无字海报（TMDB 里语言字段为空的那批），
     /// 轮播用它配 App 自己的 Logo，不和海报自带片名打架（他 2026-11-30 提醒）
+    /// The TMDB id the artwork lookups resolve for this item,
+    /// exposed for other id-keyed services (TheIntroDB segments).
+    /// Episodes resolve through the series name, like the stills.
+    func tmdbId(for item: EmbyItem) async -> Int? {
+        guard !apiKey.isEmpty else { return nil }
+        switch item.type {
+        case "Episode":
+            guard let seriesName = item.SeriesName, !seriesName.isEmpty else { return nil }
+            return await searchId(mediaType: "tv", name: seriesName, year: nil)
+        case "Movie":
+            return await searchId(mediaType: "movie", name: item.Name, year: item.ProductionYear)
+        case "Series":
+            return await searchId(mediaType: "tv", name: item.Name, year: item.ProductionYear)
+        default:
+            return nil
+        }
+    }
+
     func fetchPosterURL(for item: EmbyItem, size: String = "w500", textless: Bool = false) async -> URL? {
         if let hit = posterCache[item.Id + "|" + size + "|" + (textless ? "t" : "x")] { return hit }
         guard !apiKey.isEmpty else { return nil }
@@ -1221,5 +1256,75 @@ actor TMDBClient {
             (name: (d["name"] as? String) ?? "预告片",
              url: "https://www.youtube.com/watch?v=\(d["key"] as? String ?? "")")
         }
+    }
+}
+
+// MARK: - TheIntroDB (community skip segments)
+
+/// Community skip-segment database (theintrodb.org): volunteers
+/// worldwide publish intro / credits timestamps keyed by TMDB id.
+/// Reading is public — no API key (a key is only needed to submit
+/// timestamps, which the app never does). Queried once per item
+/// when playback starts; a miss simply means no auto-skip for
+/// that item.
+actor IntroDBClient {
+    static let shared = IntroDBClient()
+
+    struct Segments {
+        var introStart: Double = 0
+        var introEnd: Double
+        var creditsStart: Double?
+    }
+
+    private var cache: [String: Segments?] = [:]
+
+    func segments(tmdbId: Int, season: Int?, episode: Int?, durationMs: Int?) async -> Segments? {
+        let key = "\(tmdbId)|\(season ?? -1)|\(episode ?? -1)"
+        if let hit = cache[key] { return hit }
+        var comps = URLComponents(string: "https://api.theintrodb.org/v3/media")
+        var q = [URLQueryItem(name: "tmdb_id", value: String(tmdbId))]
+        if let season { q.append(URLQueryItem(name: "season", value: String(season))) }
+        if let episode { q.append(URLQueryItem(name: "episode", value: String(episode))) }
+        if let durationMs, durationMs > 0 { q.append(URLQueryItem(name: "duration_ms", value: String(durationMs))) }
+        comps?.queryItems = q
+        var result: Segments?
+        if let url = comps?.url {
+            var req = URLRequest(url: url)
+            req.setValue("Neo iOS", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                result = Self.parse(obj)
+            }
+        }
+        cache[key] = result
+        return result
+    }
+
+    /// Raw shape: {"intro": [{"start_ms": null, "end_ms": 90000}],
+    /// "credits": [{"start_ms": 1800000, "end_ms": null}]} —
+    /// a null start means 0, a null end means "to the end".
+    private static func parse(_ obj: [String: Any]) -> Segments? {
+        func ms(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        var intro: (Double, Double)?
+        if let list = obj["intro"] as? [[String: Any]] {
+            for seg in list {
+                if let end = ms(seg["end_ms"]), end > 0 {
+                    intro = (ms(seg["start_ms"]) ?? 0, end / 1000)
+                    break
+                }
+            }
+        }
+        var credits: Double?
+        if let list = obj["credits"] as? [[String: Any]] {
+            for seg in list {
+                if let start = ms(seg["start_ms"]), start > 0 {
+                    credits = start / 1000
+                    break
+                }
+            }
+        }
+        guard let intro else { return credits.map { Segments(introEnd: 0, creditsStart: $0) } }
+        return Segments(introStart: intro.0, introEnd: intro.1, creditsStart: credits)
     }
 }

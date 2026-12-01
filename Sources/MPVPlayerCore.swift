@@ -424,10 +424,10 @@ public final class MPVPlayerViewController: UIViewController {
         // the default cache that stalled playback into
         // paused-for-cache for ~4s twice in his 2026-12-01 log
         // (00:17:48 and 00:25:20). Keeping the already-played range
-        // cached lets a track switch resolve locally. The size is the
-        // Settings page's 播放缓存 value (playback_cache_mb, default
-        // 200, added at his request on 2026-12-01); back cache is half.
-        let cacheMB = (UserDefaults.standard.object(forKey: "playback_cache_mb") as? Int) ?? 200
+        // cached lets a track switch resolve locally. Fixed at 500 MB
+        // (back cache half): the Settings picker for it was removed
+        // at his word on 2026-12-01, 500 is simply the size now.
+        let cacheMB = 500
         checkError(mpv_set_option_string(mpv, "cache", "yes"))
         checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "\(cacheMB)MiB"))
         checkError(mpv_set_option_string(mpv, "demuxer-max-back-bytes", "\(max(50, cacheMB / 2))MiB"))
@@ -657,6 +657,27 @@ public final class MPVPlayerViewController: UIViewController {
         var data = Int32()
         mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &data)
         return data > 0
+    }
+
+    /// End (seconds on the timeline) of the demuxer cache range the
+    /// reader currently sits in — what the progress bar shows as the
+    /// buffered-ahead edge. Reads demuxer-cache-state through mpv's
+    /// node sub-paths (the same mechanism as track-list/count):
+    /// cache-end first, then the seekable ranges as a fallback.
+    /// Returns pos when nothing is cached past it (or the reads
+    /// fail), so the bar simply shows no buffered stretch.
+    func bufferedEnd(at pos: Double) -> Double {
+        guard mpv != nil else { return pos }
+        let cacheEnd = getDouble("demuxer-cache-state/cache-end")
+        if cacheEnd > pos { return cacheEnd }
+        var best = pos
+        for i in 0..<8 {
+            let end = getDouble("demuxer-cache-state/seekable-ranges/\(i)/end")
+            if end <= 0 { break }
+            let start = getDouble("demuxer-cache-state/seekable-ranges/\(i)/start")
+            if start <= pos + 1, end > best { best = end }
+        }
+        return best
     }
 
     func setPropertyString(_ name: String, _ value: String) {
@@ -930,8 +951,9 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             // protocol witness and cannot be @MainActor.
             let pos = viewController.getDouble("time-pos")
             let dur = viewController.getDouble("duration")
+            let buffered = viewController.bufferedEnd(at: pos)
             MainActor.assumeIsolated {
-                coordinator?.onPlay?(pos, dur)
+                coordinator?.onPlay?(pos, dur, buffered)
             }
         case "track-list":
             if fileLoaded {
@@ -1058,7 +1080,7 @@ extension MPVPlayerView: UIViewControllerRepresentable {
         }
         public var subtitleModel = MPVSubtitleModel()
         public var playerLayer: MPVPlayerLayer?
-        public var onPlay: ((TimeInterval, TimeInterval) -> Void)?
+        public var onPlay: ((TimeInterval, TimeInterval, TimeInterval) -> Void)?
         public var onStateChanged: ((MPVPlayerLayer, MPVPlayerState) -> Void)?
 
         public init() {}

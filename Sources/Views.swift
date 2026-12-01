@@ -266,6 +266,9 @@ struct HomeView: View {
         }
         .coordinateSpace(name: "homeScrollSpace")
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .userDataDidChange)) { _ in
+            Task { await load() }
+        }
         // 下拉刷新已取消（2026-12-01 他定的）：首页不再挂
         // refreshable；加载失败改走空状态里的「重新加载」按钮
         // 同日他又定：首页与详情页都禁止下拉过冲——往下硬拉会
@@ -704,6 +707,7 @@ struct WideCard: View {
                 tmdbImage = await TMDBClient.shared.fetchBackdropURL(for: item, size: "w780")
             }
         }
+        .itemUserDataMenu(item: item, client: client)
     }
 
     // 单集图兜底：单集自己的图（TMDB 剧照/服务器图）拉不到时，
@@ -878,6 +882,9 @@ struct LibraryView: View {
         .navigationTitle(folder.Name)
         .task { await load() }
         .refreshable { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .userDataDidChange)) { _ in
+            Task { await load() }
+        }
     }
 
     private func load() async {
@@ -936,6 +943,54 @@ struct PosterCell: View {
         }
         .task(id: item.Id) {
             tmdbPoster = await TMDBClient.shared.fetchPosterURL(for: item)
+        }
+        .itemUserDataMenu(item: item, client: client)
+    }
+}
+
+extension Notification.Name {
+    /// A card long-press action changed an item's user data
+    /// (played mark / resume position); lists reload on it.
+    static let userDataDidChange = Notification.Name("userDataDidChange")
+}
+
+extension View {
+    /// Long-press menu for item cards (he picked it 2026-12-01):
+    /// 标记已看 / 标记未看, plus 移出继续观看 when the item holds a
+    /// resume position — that one clears the position WITHOUT a
+    /// played mark. Actions post .userDataDidChange so the home and
+    /// library lists refresh themselves.
+    func itemUserDataMenu(item: EmbyItem, client: EmbyClient) -> some View {
+        self.contextMenu {
+            if item.UserData?.Played == true {
+                Button {
+                    Task {
+                        try? await client.setPlayed(itemId: item.Id, played: false)
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    Label("标记未看", systemImage: "eye.slash")
+                }
+            } else {
+                Button {
+                    Task {
+                        try? await client.setPlayed(itemId: item.Id, played: true)
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    Label("标记已看", systemImage: "checkmark.circle")
+                }
+            }
+            if item.resumeTicks > 0 {
+                Button(role: .destructive) {
+                    Task {
+                        try? await client.clearResume(itemId: item.Id)
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    Label("移出继续观看", systemImage: "xmark.circle")
+                }
+            }
         }
     }
 }
@@ -2528,11 +2583,7 @@ struct AccountEditView: View {
 struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
-    // 播放缓存上限（MB）：MPVPlayerCore 进播放器时读它设
-    // demuxer-max-bytes（后向缓存取一半）；他 2026-12-01 要求
-    // 设置页能调，就是为了切字幕语言时少卡顿
-    @AppStorage("playback_cache_mb") private var playbackCacheMB = 200
-    @State private var showCachePicker = false
+    @AppStorage("skip_segments_enabled") private var skipSegmentsEnabled = true
     @State private var logFileURL: URL?
     @State private var cacheSizeText: String = "计算中"
     @State private var cacheCleared = false
@@ -2551,62 +2602,15 @@ struct SettingsView: View {
                     .padding(14)
                     .glassCard(cornerRadius: 14)
 
+                    sectionHeader("播放")
+                    VStack(spacing: 0) {
+                        toggleRow(icon: "forward.end", color: .orange, title: "自动跳过片头片尾", isOn: $skipSegmentsEnabled)
+                    }
+                    .glassCard(cornerRadius: 14)
+
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
                         settingRow(icon: "internaldrive", color: .gray, title: "缓存大小", value: cacheSizeText)
-                        Divider().padding(.leading, 56)
-                        // 播放缓存在行旁边开小窗选（他 2026-12-01
-                        // 最终定：不要系统 Menu 的巨型弹窗、不要行内
-                        // 胶囊、也不要跳二级页，就贴着这一行弹个
-                        // 紧凑小窗逐档打勾）
-                        Button {
-                            showCachePicker = true
-                        } label: {
-                            HStack(spacing: 12) {
-                                settingsIcon("play.circle", .blue)
-                                Text("播放缓存")
-                                    .foregroundStyle(Color(UIColor.label))
-                                Spacer()
-                                Text("\(playbackCacheMB) MB")
-                                    .foregroundColor(.secondary)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            .padding(14)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .popover(isPresented: $showCachePicker, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                            VStack(spacing: 0) {
-                                ForEach(Array([100, 200, 300, 500].enumerated()), id: \.element) { idx, mb in
-                                    Button {
-                                        playbackCacheMB = mb
-                                        showCachePicker = false
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Text("\(mb) MB")
-                                                .foregroundStyle(Color(UIColor.label))
-                                            Spacer()
-                                            if playbackCacheMB == mb {
-                                                Image(systemName: "checkmark")
-                                                    .font(.subheadline).bold()
-                                                    .foregroundColor(.blue)
-                                            }
-                                        }
-                                        .padding(.horizontal, 16)
-                                        .frame(height: 44)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    if idx < 3 {
-                                        Divider().padding(.leading, 16)
-                                    }
-                                }
-                            }
-                            .frame(width: 240)
-                            .presentationCompactAdaptation(.popover)
-                        }
                         Divider().padding(.leading, 56)
                         Button {
                             clearCache()
@@ -2660,7 +2664,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.62")
+                        Text("版本 2.63")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
