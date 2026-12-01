@@ -1516,7 +1516,7 @@ struct PlayerScreen: View {
     }
 
     private func computeBadges(_ item: EmbyItem) -> [String] {
-        guard let streams = item.MediaSources?.first?.MediaStreams else { return [] }
+        guard let streams = client.bestMediaSource(for: item)?.MediaStreams else { return [] }
         var out: [String] = []
         let videos = streams.filter { $0.type == "Video" }
         let v = videos.max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }

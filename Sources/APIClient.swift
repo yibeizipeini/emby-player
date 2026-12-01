@@ -539,9 +539,27 @@ final class EmbyClient: ObservableObject {
     /// Direct-play URL: the server streams the original file untouched (Static=true)
     /// and mpv/FFmpeg demuxes it locally, so mkv and other containers AVPlayer
     /// cannot handle play as-is. Resume is handled client-side via MPVOptions.startPlayTime.
+    /// 多版本时画质最高的那个源（他 2026-12-01 定：暂时不做版本
+    /// 选择 UI，默认播画质最高的版本）：按视频流分辨率排序，
+    /// 分辨率相同看码率、再看文件大小。单版本/无元数据返回第一个
+    /// 或 nil，行为与原来一致
+    func bestMediaSource(for item: EmbyItem) -> EmbyMediaSource? {
+        guard let sources = item.MediaSources, !sources.isEmpty else { return nil }
+        if sources.count == 1 { return sources.first }
+        func score(_ ms: EmbyMediaSource) -> (Int, Int, Int64) {
+            let v = ms.MediaStreams?.filter { $0.type == "Video" }
+                .max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
+            return ((v?.Width ?? 0) * (v?.Height ?? 0), ms.Bitrate ?? v?.BitRate ?? 0, ms.Size ?? 0)
+        }
+        return sources.max { score($0) < score($1) }
+    }
+
     func directStreamURL(_ item: EmbyItem) -> URL {
         var s = "\(base)/Videos/\(item.Id)/stream"
         s += "?UserId=\(userId)&DeviceId=\(deviceId)&api_key=\(token)&Static=true"
+        if let msId = bestMediaSource(for: item)?.Id {
+            s += "&MediaSourceId=\(msId)"
+        }
         return URL(string: s)!
     }
 

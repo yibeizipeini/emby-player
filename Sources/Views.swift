@@ -67,7 +67,7 @@ struct LoginView: View {
                         Image(systemName: "play.rectangle.on.rectangle")
                             .font(.system(size: 52))
                             .foregroundStyle(Color(UIColor.label))
-                        Text("Emby 播放器")
+                        Text("Neo")
                             .font(.largeTitle.bold())
                             .foregroundStyle(Color(UIColor.label))
                     }
@@ -308,6 +308,7 @@ struct HomeView: View {
         // 撑高多少，底边不动、图始终贴到屏幕顶，菊花落在图上
         GeometryReader { geo in
             let stretch = max(0, geo.frame(in: .named("homeScrollSpace")).minY)
+            ZStack(alignment: .bottom) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(heroSlides.enumerated()), id: \.element.item.id) { idx, slide in
                     // 轮播图点击进详情（他 2026-11-30 要求）：原来用
@@ -319,15 +320,27 @@ struct HomeView: View {
                         .tag(idx)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .frame(width: geo.size.width, height: 560 + stretch)
-            .offset(y: -stretch)
+            .tabViewStyle(.page(indexDisplayMode: .never))
             // 手指按住/拖动轮播时暂停自动播放，松手重新计 5 秒
             .simultaneousGesture(
                 DragGesture(minimumDistance: 5)
                     .onChanged { _ in heroTimerTask?.cancel() }
                     .onEnded { _ in restartHeroAutoplay() }
             )
+            // 自定义页码点（他 2026-12-01 要切换效果）：系统圆点是死的，
+            // 换成当前点拉长成胶囊、切换时弹簧滑动的样式
+            HStack(spacing: 5) {
+                ForEach(0..<heroSlides.count, id: \.self) { i in
+                    Capsule()
+                        .fill(i == heroIndex ? Color.white : Color.white.opacity(0.35))
+                        .frame(width: i == heroIndex ? 18 : 6, height: 6)
+                }
+            }
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: heroIndex)
+            .padding(.bottom, 10)
+            }
+            .frame(width: geo.size.width, height: 560 + stretch)
+            .offset(y: -stretch)
         }
         .frame(height: 560)
     }
@@ -373,13 +386,13 @@ struct HomeView: View {
     }
 
     /// 轮播备图（他 2026-11-30 定死：只准 TMDB 无字高清海报）：
-    /// 随机池放大到 30 部，并发解析无字海报，合格的洗牌后挑 5 部
-    /// （尽量避开上一轮露过脸的，见函数尾）；
-    /// 池用完不足 5 就有几部算几部。随机整体失败/为空时用 latest
+    /// 随机池 60 部，并发解析无字海报，合格的洗牌后挑 15 部
+    /// （他 2026-12-01 要轮播加到 15 部；尽量避开上一轮露过脸的，见函数尾）；
+    /// 池用完不足 15 就有几部算几部。随机整体失败/为空时用 latest
     /// 当候选兜底，但兜底作品同样必须过无字海报这一关——没有
     /// 无字海报的作品宁可不进轮播，也不许带字/服务器图凑数
     private func prepareHero() async {
-        let random = (try? await client.fetchRandom(limit: 30)) ?? []
+        let random = (try? await client.fetchRandom(limit: 60)) ?? []
         let candidates = random.isEmpty ? latest : random
         // 20 部候选的无字海报改并发查 TMDB（原来逐部串行，冷启动
         // 备图要等很久）；结果按候选原顺序取前 5 个合格的
@@ -391,7 +404,7 @@ struct HomeView: View {
             for await (i, u) in group { out[i] = u }
             return out
         }
-        // 合格的先全收下，再洗牌挑 5 部、尽量避开上一轮那几部
+        // 合格的先全收下，再洗牌挑 15 部、尽量避开上一轮那几部
         // （他 2026-11-30 反馈：下拉刷新轮播还是老几部——服务器的
         // Random 排序偏黏，原来又按池子顺序取前 5，TMDB 图全的
         // 那几部总是赢；现在记下上轮 ID 存 UserDefaults，新的一轮
@@ -405,7 +418,7 @@ struct HomeView: View {
         var repeats = qualified.filter { lastIDs.contains($0.item.Id) }
         fresh.shuffle()
         repeats.shuffle()
-        let slides = Array((fresh + repeats).prefix(5))
+        let slides = Array((fresh + repeats).prefix(15))
         UserDefaults.standard.set(slides.map(\.item.Id), forKey: "home_hero_last_ids")
         heroSlides = slides
         heroIndex = 0
@@ -633,7 +646,7 @@ struct WideCard: View {
                 }
                 // 全部页卡上加料（优化 3）：左下「还剩 X 分钟」徽章、
                 // 右下 ▶ 直达续播；行内小卡不加、保持原样
-                if fillsWidth, let remainText {
+                if let remainText {
                     Text(remainText)
                         .font(.caption2).bold()
                         .foregroundColor(.white)
@@ -721,10 +734,6 @@ struct WideCard: View {
             }
         } else if let y = item.ProductionYear {
             parts.append(String(y))
-        }
-        if let total = item.RunTimeTicks, total > 0, item.resumeTicks > 0 {
-            let remain = max(1, Int((total - item.resumeTicks) / 10_000_000 / 60))
-            parts.append("还剩 \(remain) 分钟")
         }
         return parts.joined(separator: " · ")
     }
@@ -2631,7 +2640,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.58")
+                        Text("版本 2.59")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
