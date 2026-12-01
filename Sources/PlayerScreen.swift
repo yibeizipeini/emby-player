@@ -122,6 +122,7 @@ struct PlayerScreen: View {
     @State private var introSkipDeclined = false
     @State private var pendingCreditsSkip = false
     @State private var creditsSkipDeclined = false
+    @State private var creditsSuppressed = false
     // Post-skip confirmation toast (top-right, non-interactive).
     @State private var skipToastText: String?
     @State private var skipToastTask: Task<Void, Never>?
@@ -234,8 +235,11 @@ struct PlayerScreen: View {
                 .glassEffect(.clear, in: Capsule())
             }
             if pendingIntroSkip || pendingCreditsSkip {
-                // 预告式 notice: tappable — a tap cancels this one
-                // skip; no tap and the skip fires on schedule.
+                // 预告式 notice: shows ~5s ahead; untouched, the skip
+                // fires on schedule. Tapping still cancels this one
+                // skip, but the capsule no longer SAYS "点按取消" —
+                // he picked exactly that (option 1, 2026-12-01):
+                // cleaner text, hidden cancel.
                 HStack {
                     Spacer()
                     Button {
@@ -249,7 +253,7 @@ struct PlayerScreen: View {
                             PLog.add(.player, "credits skip declined by tap")
                         }
                     } label: {
-                        Text(pendingIntroSkip ? "即将跳过片头 · 点按取消" : "即将播下一集 · 点按取消")
+                        Text(pendingIntroSkip ? "即将跳过片头" : "即将播下一集")
                             .font(.subheadline).bold()
                             .foregroundColor(.white)
                             .lineLimit(1)
@@ -313,10 +317,13 @@ struct PlayerScreen: View {
             // controls won't hide" all along. Hit testing follows
             // visibility so hidden controls can't eat player taps.
             // 面板打开时自动隐藏其余播放控件（他 2026-11-30 圈图指出：
-            // 选集面板开着时中央按钮、进度条还透出来）
+            // 选集面板开着时中央按钮、进度条还透出来）。例外是他
+            // 2026-12-01 定的：音轨/字幕/更多三个小菜单打开时底部
+            // 胶囊行不隐藏，菜单贴在胶囊正上方（间距 8）弹出，
+            // 右边缘与胶囊对齐；选集/字幕设置仍照旧隐藏。
             chrome
-                .opacity(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore && !showAudio ? 1 : 0)
-                .allowsHitTesting(showControls && !showEpisodes && !showSubtitles && !showSubtitleSettings && !showMore && !showAudio)
+                .opacity(showControls && !showEpisodes && !showSubtitleSettings ? 1 : 0)
+                .allowsHitTesting(showControls && !showEpisodes && !showSubtitleSettings)
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             if showEpisodes {
                 episodePanel
@@ -467,12 +474,23 @@ struct PlayerScreen: View {
         }
     }
 
+    /// Bottom-left caption over the series name: the episode's
+    /// own title prefixed with its number — the bare title alone
+    /// never said which episode this is (his report, 2026-12-01:
+    /// "没显示是多少集，只有单集标题").
+    private var episodeCaption: String {
+        if let n = currentItem.IndexNumber {
+            return "第\(n)集 · \(currentItem.Name)"
+        }
+        return currentItem.Name
+    }
+
     private var bottomArea: some View {
         VStack(spacing: 10) {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     if let sn = currentItem.SeriesName, !sn.isEmpty {
-                        Text(currentItem.Name)
+                        Text(episodeCaption)
                             .font(.caption).bold()
                             .foregroundColor(.white.opacity(0.75))
                             .lineLimit(1)
@@ -564,7 +582,7 @@ struct PlayerScreen: View {
                                 sliderValue = Double(f) * max(totalTime, 1)
                             }
                             .onEnded { _ in
-                                seek(to: sliderValue)
+                                userSeek(to: sliderValue)
                                 isSeeking = false
                                 pokeControls()
                             }
@@ -637,7 +655,7 @@ struct PlayerScreen: View {
     private var morePanel: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomTrailing) {
-                Color.black.opacity(0.35)
+                Color.black.opacity(0.001)
                     .ignoresSafeArea()
                     .onTapGesture { closeMore() }
                 VStack(alignment: .leading, spacing: 0) {
@@ -683,7 +701,7 @@ struct PlayerScreen: View {
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 98)
             }
         }
     }
@@ -802,7 +820,7 @@ struct PlayerScreen: View {
     private var subtitlePanel: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomTrailing) {
-                Color.black.opacity(0.35)
+                Color.black.opacity(0.001)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitles() }
                 VStack(alignment: .leading, spacing: 0) {
@@ -872,7 +890,7 @@ struct PlayerScreen: View {
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 98)
             }
         }
     }
@@ -928,7 +946,7 @@ struct PlayerScreen: View {
                                 .padding(.vertical, 18)
                             }
                             ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
-                                subtitleRow(title: track.name, icon: nil, selected: track.isEnabled) {
+                                subtitleRow(title: track.name, icon: nil, badge: track.detail.isEmpty ? nil : track.detail, selected: track.isEnabled) {
                                     coordinator.playerLayer?.player.select(track: track)
                                     closeAudio()
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -948,7 +966,7 @@ struct PlayerScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 98)
             }
         }
     }
@@ -959,6 +977,12 @@ struct PlayerScreen: View {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeSubtitleSettings() }
+                // Panel placement (shared with the episode panel):
+                // the ZStack is forced to the full-bleed geometry so
+                // .trailing pins the panel flush to the right edge
+                // and its full height sits flush top and bottom —
+                // no floating card margins (his screenshots,
+                // 2026-12-01: "靠右贴，上下贴满屏，左边收窄一点").
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         Image(systemName: "slider.horizontal.3")
@@ -1052,12 +1076,14 @@ struct PlayerScreen: View {
                     .padding(.bottom, 12)
                     }
                 }
-                .frame(width: min(geo.size.width - 32, 400))
+                .frame(width: min(geo.size.width - 32, 340))
                 .frame(height: geo.size.height)
-                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -6, y: 0)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea()
     }
 
     private var settingsDivider: some View {
@@ -1215,7 +1241,7 @@ struct PlayerScreen: View {
         )
     }
 
-    private func subtitleRow(title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func subtitleRow(title: String, icon: String?, badge: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 if let icon {
@@ -1229,6 +1255,15 @@ struct PlayerScreen: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
                 Spacer()
+                if let badge {
+                    Text(badge)
+                        .font(.caption2).bold()
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                }
                 if selected {
                     ZStack {
                         Circle().fill(Color.white)
@@ -1355,6 +1390,8 @@ struct PlayerScreen: View {
                 Color.black.opacity(0.35)
                     .ignoresSafeArea()
                     .onTapGesture { closeEpisodePanel() }
+                // Flush-right, full-height placement: see the note
+                // on subtitleSettingsPanel (same treatment).
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text("选集")
@@ -1425,13 +1462,15 @@ struct PlayerScreen: View {
                         }
                             }
                 }
-                .frame(width: min(geo.size.width - 32, 400))
+                .frame(width: min(geo.size.width - 32, 340))
                 .frame(height: geo.size.height)
-                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
+                .glassEffect(.clear, in: UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 24, bottomTrailingRadius: 0, topTrailingRadius: 0))
+                .shadow(color: .black.opacity(0.35), radius: 24, x: -6, y: 0)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea()
     }
 
     private func episodeRow(_ ep: EmbyItem) -> some View {
@@ -1698,7 +1737,7 @@ struct PlayerScreen: View {
         let delta: Double = location.x > w / 2 ? 15 : -15
         PLog.add(.gesture, "double tap \(delta > 0 ? "seek forward" : "seek back")")
         let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
-        seek(to: target)
+        userSeek(to: target)
         gestureSeekTarget = target
         pokeControls()
         gestureSeekGen += 1
@@ -1748,7 +1787,7 @@ struct PlayerScreen: View {
             }
             .onEnded { _ in
                 if dragKind == 1, let t = gestureSeekTarget {
-                    seek(to: t)
+                    userSeek(to: t)
                     pokeControls()
                 }
                 dragKind = 0
@@ -1761,7 +1800,7 @@ struct PlayerScreen: View {
 
     private func skipButton(icon: String, seconds: Double) -> some View {
         Button {
-            seek(to: min(max(currentTime + seconds, 0), max(totalTime, 0)))
+            userSeek(to: min(max(currentTime + seconds, 0), max(totalTime, 0)))
             pokeControls()
         } label: {
             Image(systemName: icon)
@@ -1789,6 +1828,26 @@ struct PlayerScreen: View {
 
     private func seek(to time: Double) {
         coordinator.playerLayer?.seek(time: time, autoPlay: true) { _ in }
+    }
+
+    /// A seek the USER asked for (slider, double-tap, swipe, ±10s
+    /// buttons). If he deliberately drags INTO the intro or the
+    /// credits, that is his choice: suppress the auto action for
+    /// that segment this episode, or the player snatches the
+    /// playhead away the moment he lets go (his report,
+    /// 2026-12-01: "一拖到后面就自己跳过了，都不让我手动拖到
+    /// 片尾那里"). Programmatic seeks (the skip itself, restart)
+    /// keep using seek(to:) and never suppress anything.
+    private func userSeek(to time: Double) {
+        if let intro = skipIntroRange, time >= intro.start {
+            didSkipIntro = true
+            pendingIntroSkip = false
+        }
+        if let credits = skipCreditsStart, time >= credits - 1 {
+            creditsSuppressed = true
+            pendingCreditsSkip = false
+        }
+        seek(to: time)
     }
 
     private func toggleControls() {
@@ -2006,10 +2065,11 @@ struct PlayerScreen: View {
             if !isSeeking {
                 sliderValue = current
             }
-            // TheIntroDB segments, 预告式: the notice capsule shows
+            // Community segments, 预告式: the notice capsule shows
             // ~5s ahead; untouched, the skip fires when the segment
-            // starts; tapped, this one skip is cancelled. Resuming
-            // INTO a segment skips it right away (no "before" left).
+            // starts; tapped, this one skip is cancelled (the
+            // capsule doesn't advertise it). Resuming INTO a
+            // segment skips it right away.
             if !isSeeking, let intro = skipIntroRange, !didSkipIntro, !introSkipDeclined {
                 if pendingIntroSkip {
                     if current >= intro.start {
@@ -2031,7 +2091,7 @@ struct PlayerScreen: View {
                 }
             }
             if !isSeeking, let credits = skipCreditsStart, current > 0,
-               currentItem.type == "Episode", !didAutoAdvance, !creditsSkipDeclined {
+               currentItem.type == "Episode", !didAutoAdvance, !creditsSkipDeclined, !creditsSuppressed {
                 if pendingCreditsSkip {
                     if current >= credits {
                         pendingCreditsSkip = false
@@ -2074,6 +2134,7 @@ struct PlayerScreen: View {
         introSkipDeclined = false
         pendingCreditsSkip = false
         creditsSkipDeclined = false
+        creditsSuppressed = false
         guard skipSegmentsEnabled, item.type == "Episode" || item.type == "Movie" else { return }
         Task {
             guard let tmdbId = await TMDBClient.shared.tmdbId(for: item) else { return }

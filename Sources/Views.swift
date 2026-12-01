@@ -962,10 +962,12 @@ extension View {
     /// preview lifts and enlarges the card over the row, so the
     /// card text overlapped the neighbours (his screenshot,
     /// 2026-12-01, "图别动"). A long press opens a custom liquid-
-    /// glass popover anchored at the card instead (he picked the
-    /// glass popover over a bottom action sheet, 2026-12-01) —
-    /// the card never moves. Actions post .userDataDidChange so
-    /// home/library lists refresh.
+    /// glass overlay anchored at the card instead — first tried
+    /// as a system popover, but its own frosted shell wrapped the
+    /// glass in a hazy second layer (his screenshots, same day),
+    /// so the menu is now a fully custom single-glass overlay,
+    /// same surface as the player's panels. The card never moves.
+    /// Actions post .userDataDidChange so lists refresh.
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient) -> some View {
         self.modifier(ItemUserDataMenu(item: item, client: client))
     }
@@ -976,45 +978,71 @@ private struct ItemUserDataMenu: ViewModifier {
     let client: EmbyClient
     @State private var showMenu = false
 
+    private var hasResume: Bool { item.resumeTicks > 0 }
+    // Panel height: one 37pt row per action + divider + padding.
+    private var panelHeight: CGFloat { hasResume ? 93 : 52 }
+
     func body(content: Content) -> some View {
         content
             .onLongPressGesture(minimumDuration: 0.45) {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                showMenu = true
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { showMenu = true }
             }
-            .popover(isPresented: $showMenu) {
-                VStack(spacing: 2) {
-                    Button {
-                        showMenu = false
-                        let target = item.UserData?.Played != true
-                        Task {
-                            try? await client.setPlayed(itemId: item.Id, played: target)
-                            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
-                        }
-                    } label: {
-                        menuRow(icon: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle",
-                                title: item.UserData?.Played == true ? "标记未看" : "标记已看",
-                                danger: false)
-                    }
-                    if item.resumeTicks > 0 {
-                        Divider().padding(.horizontal, 12)
-                        Button {
-                            showMenu = false
-                            Task {
-                                try? await client.clearResume(itemId: item.Id)
-                                NotificationCenter.default.post(name: .userDataDidChange, object: nil)
-                            }
-                        } label: {
-                            menuRow(icon: "clock.badge.xmark", title: "移出继续观看", danger: true)
-                        }
-                    }
+            .zIndex(showMenu ? 100 : 0)
+            // Fully custom overlay, NOT a system popover: the popover
+            // wrapped the glass panel in its own frosted shell, so the
+            // menu looked double-layered / hazy and inconsistent
+            // between cards (his screenshots, 2026-12-01: "统一液态
+            // 玻璃，里面不要加啥灰蒙蒙的"). One single .glassEffect
+            // surface, same as the player's panels. The oversized
+            // clear layer is the tap-outside-to-dismiss catcher.
+            .overlay {
+                if showMenu {
+                    Color.clear
+                        .frame(width: 2400, height: 2400)
+                        .contentShape(Rectangle())
+                        .onTapGesture { showMenu = false }
                 }
-                .padding(6)
-                .frame(width: 230)
-                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20))
-                .presentationCompactAdaptation(.popover)
-                .presentationBackground(.clear)
             }
+            .overlay(alignment: .bottom) {
+                if showMenu {
+                    menuPanel
+                        .offset(y: panelHeight - 10)
+                        .transition(.opacity.combined(with: .scale(0.92, anchor: .top)))
+                }
+            }
+    }
+
+    private var menuPanel: some View {
+        VStack(spacing: 2) {
+            Button {
+                showMenu = false
+                let target = item.UserData?.Played != true
+                Task {
+                    try? await client.setPlayed(itemId: item.Id, played: target)
+                    NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                }
+            } label: {
+                menuRow(icon: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle",
+                        title: item.UserData?.Played == true ? "标记未看" : "标记已看",
+                        danger: false)
+            }
+            if hasResume {
+                Divider().padding(.horizontal, 12)
+                Button {
+                    showMenu = false
+                    Task {
+                        try? await client.clearResume(itemId: item.Id)
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    menuRow(icon: "clock.badge.xmark", title: "移出继续观看", danger: true)
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 230)
+        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func menuRow(icon: String, title: String, danger: Bool) -> some View {
@@ -1166,6 +1194,16 @@ struct DetailView: View {
             StillViewer(urls: target.urls, startIndex: target.index)
         }
         .task { await load() }
+        // Long-press actions on episode cards (mark watched / clear
+        // resume) post this; refresh the episode strip in place.
+        .onReceive(NotificationCenter.default.publisher(for: .userDataDidChange)) { _ in
+            Task {
+                if let d = try? await client.fetchItemDetail(id: current.Id) { detail = d }
+                if isSeries {
+                    episodes = (try? await client.fetchEpisodes(seriesId: current.Id)) ?? episodes
+                }
+            }
+        }
     }
 
     // The header is built on a fixed-size clear base with overlays only:
@@ -1690,6 +1728,7 @@ struct DetailView: View {
                                     EpisodeCard(episode: ep)
                                 }
                                 .buttonStyle(.plain)
+                                .itemUserDataMenu(item: ep, client: client)
                                 .id(ep.Id)
                             }
                         }
@@ -2699,7 +2738,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.64")
+                        Text("版本 2.65")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

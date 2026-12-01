@@ -134,6 +134,24 @@ public final class MPVSubtitleModel: ObservableObject {
     }
 }
 
+/// Display label for an mpv audio codec name, for the audio
+/// panel's badge ("ac3" -> "AC3", "truehd" -> "TrueHD").
+func mpvAudioCodecLabel(_ codec: String) -> String {
+    switch codec.lowercased() {
+    case "ac3": return "AC3"
+    case "eac3": return "EAC3"
+    case "dts": return "DTS"
+    case "truehd": return "TrueHD"
+    case "aac": return "AAC"
+    case "flac": return "FLAC"
+    case "alac": return "ALAC"
+    case "opus": return "Opus"
+    case "mp3": return "MP3"
+    case "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le": return "PCM"
+    default: return codec.uppercased()
+    }
+}
+
 // MARK: - Tracks
 
 public final class MPVPlayerTrack: MPVSubtitleInfo {
@@ -143,17 +161,22 @@ public final class MPVPlayerTrack: MPVSubtitleInfo {
     public let name: String
     public let languageCode: String?
     public let codec: String?
+    /// Audio-only detail badge text ("AC3 5.1", "AAC 2.0"):
+    /// codec + channel layout, drawn boxed at the row's right
+    /// edge in the audio panel. Empty for non-audio tracks.
+    public let detail: String
     /// Back-reference used to read and drive the live selection.
     weak var layer: MPVPlayerLayer?
 
     public var subtitleID: String { "mpv-\(mediaType.rawValue)-\(trackID)" }
 
-    init(trackID: Int32, mediaType: AVMediaType, name: String, languageCode: String?, codec: String?) {
+    init(trackID: Int32, mediaType: AVMediaType, name: String, languageCode: String?, codec: String?, detail: String = "") {
         self.trackID = trackID
         self.mediaType = mediaType
         self.name = name
         self.languageCode = languageCode
         self.codec = codec
+        self.detail = detail
     }
 
     /// Live selection state, read straight from mpv (aid/sid/vid), so
@@ -604,26 +627,33 @@ public final class MPVPlayerViewController: UIViewController {
             let title = getString("track-list/\(i)/title")
             let lang = getString("track-list/\(i)/lang")
             let codec = getString("track-list/\(i)/codec") ?? ""
+            // Audio badge rides separately now (it used to be
+            // glued into untitled tracks' names in parentheses,
+            // and titled tracks showed no codec at all — his
+            // "我这个音轨怎么没有 AC3 5.1 小方框", 2026-12-01).
+            var audioDetail = ""
+            if mediaType == .audio {
+                audioDetail = mpvAudioCodecLabel(codec)
+                switch getInt("track-list/\(i)/demux-channel-count") {
+                case 6: audioDetail += " 5.1"
+                case 8: audioDetail += " 7.1"
+                case 2: audioDetail += " 2.0"
+                case 1: audioDetail += " 1.0"
+                default: break
+                }
+            }
             let name: String
             if let title, !title.isEmpty {
                 name = title
             } else if mediaType == .audio {
-                let langName = lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "音轨"
-                var detail = codec.uppercased()
-                switch getInt("track-list/\(i)/demux-channel-count") {
-                case 6: detail += " 5.1"
-                case 8: detail += " 7.1"
-                case 2: detail += " 2.0"
-                default: break
-                }
-                name = detail.isEmpty ? langName : "\(langName) (\(detail))"
+                name = lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "音轨"
             } else if mediaType == .subtitle {
                 subIndex += 1
                 name = lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "字幕 \(subIndex)"
             } else {
                 name = "视频"
             }
-            result.append(MPVPlayerTrack(trackID: id, mediaType: mediaType, name: name, languageCode: lang, codec: codec))
+            result.append(MPVPlayerTrack(trackID: id, mediaType: mediaType, name: name, languageCode: lang, codec: codec, detail: audioDetail))
         }
         return result
     }
