@@ -793,6 +793,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     private(set) var currentBytesRead: Int64 = 0
 
     private var fileLoaded = false
+    private var didAutoPickSubtitle = false
     private var pauseFlag = false
     private var cacheFlag = false
     private var endedFlag = false
@@ -816,6 +817,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         self.url = url
         self.options = options
         fileLoaded = false
+        didAutoPickSubtitle = false
         endedFlag = false
         failedFlag = false
         cachedTracks = []
@@ -875,6 +877,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
 
     func engineDidStartFile() {
         fileLoaded = false
+        didAutoPickSubtitle = false
         endedFlag = false
         failedFlag = false
         state = .preparing
@@ -952,6 +955,31 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         }
         cachedTracks = tracks
         syncSubtitleSelection()
+        autoPickSubtitleIfNeeded()
+    }
+
+    /// One-shot per file, per the owner's rule: default to a
+    /// Simplified Chinese subtitle track, fall back to Traditional
+    /// Chinese, and leave mpv's own selection alone when neither
+    /// exists. Runs on the first track refresh that has subtitle
+    /// tracks; the flag then stays set for the rest of the file, so
+    /// a manual pick afterwards is never overridden.
+    private func autoPickSubtitleIfNeeded() {
+        guard !didAutoPickSubtitle else { return }
+        let subs = cachedTracks.filter { $0.mediaType == .subtitle }
+        guard !subs.isEmpty else { return }
+        didAutoPickSubtitle = true
+        func haystack(_ track: MPVPlayerTrack) -> String {
+            ((track.languageCode ?? "") + " " + track.name).lowercased()
+        }
+        let simplified = ["简体", "簡體", "简中", "簡中", "chs", "zh-hans", "hans"]
+        let traditional = ["繁体", "繁體", "繁中", "繁中", "cht", "zh-hant", "hant"]
+        let pick = subs.first { track in simplified.contains { haystack(track).contains($0) } }
+            ?? subs.first { track in traditional.contains { haystack(track).contains($0) } }
+        if let pick, !pick.isEnabled {
+            pick.isEnabled = true
+            syncSubtitleSelection()
+        }
     }
 
     /// Mirror mpv's own subtitle selection (auto-selected on load, or

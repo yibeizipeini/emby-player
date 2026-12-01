@@ -291,6 +291,7 @@ struct PlayerScreen: View {
         }
         .onAppear {
             PLog.add(.player, "enter player item=\(currentItem.Id) type=\(currentItem.type)")
+            UIApplication.shared.isIdleTimerDisabled = true
             UIDevice.current.isBatteryMonitoringEnabled = true
             refreshStatus()
             setupReporting()
@@ -302,6 +303,7 @@ struct PlayerScreen: View {
         .onReceive(progressTimer) { _ in reportProgress() }
         .onReceive(statusTimer) { _ in refreshStatus() }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             reportStopped()
             AppOrientation.set(.portrait, rotateTo: .portrait)
         }
