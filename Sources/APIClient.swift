@@ -887,7 +887,9 @@ actor TMDBClient {
         guard !entries.isEmpty else { return nil }
         let chosen = entries.first { ($0["logo_path"] as? String) != nil } ?? entries[0]
         guard let name = chosen["name"] as? String, !name.isEmpty else { return nil }
-        let logoURL = (chosen["logo_path"] as? String).map { URL(string: "https://image.tmdb.org/t/p/w185" + $0) } ?? nil
+        // w500 source: at the enlarged 24pt render size the
+        // w185 artwork would upscale and soften on wide marks.
+        let logoURL = (chosen["logo_path"] as? String).map { URL(string: "https://image.tmdb.org/t/p/w500" + $0) } ?? nil
         let studio = TMDBStudio(name: name, logoURL: logoURL)
         studioCache[item.Id] = studio
         return studio

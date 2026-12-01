@@ -698,9 +698,17 @@ public final class MPVPlayerViewController: UIViewController {
     /// fail), so the bar simply shows no buffered stretch.
     func bufferedEnd(at pos: Double) -> Double {
         guard mpv != nil else { return pos }
-        let cacheEnd = getDouble("demuxer-cache-state/cache-end")
-        if cacheEnd > pos { return cacheEnd }
         var best = pos
+        // Primary signal: demuxer-cache-duration, a plain top-level
+        // double (seconds of cache ahead of the reader). The node
+        // sub-path reads below kept coming back empty on his
+        // streams, which left the buffered stretch exactly under
+        // the played fill — added in v2.63 but never visible
+        // (he reported 2026-12-01 he'd never seen it).
+        let ahead = getDouble("demuxer-cache-duration")
+        if ahead > 0 { best = max(best, pos + ahead) }
+        let cacheEnd = getDouble("demuxer-cache-state/cache-end")
+        if cacheEnd > best { best = cacheEnd }
         for i in 0..<8 {
             let end = getDouble("demuxer-cache-state/seekable-ranges/\(i)/end")
             if end <= 0 { break }

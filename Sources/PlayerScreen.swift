@@ -590,7 +590,7 @@ struct PlayerScreen: View {
                         // 能看到缓存到哪): lighter white running
                         // ahead of the played fill.
                         Capsule()
-                            .fill(Color.white.opacity(0.45))
+                            .fill(Color.white.opacity(0.55))
                             .frame(width: w * bufferedFrac, height: isSeeking ? 7 : 5)
                         Capsule()
                             .fill(Color.white)

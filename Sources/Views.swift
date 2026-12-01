@@ -840,6 +840,7 @@ private struct ResumeListCard: View {
     let item: EmbyItem
     var seasonTotal: Int? = nil
     var onPlay: ((EmbyItem) -> Void)? = nil
+    @AppStorage("emby_note") private var note = ""
     @State private var tmdbImage: URL?
     @State private var studio: TMDBClient.TMDBStudio?
 
@@ -853,7 +854,11 @@ private struct ResumeListCard: View {
     private var metaLine1: String? {
         var parts: [String] = []
         if let rel = relativeTimeText(item.UserData?.LastPlayedDate) { parts.append(rel) }
-        if !client.server.isEmpty { parts.append(client.server) }
+        // His rule (2026-12-01): show the remark he edits on the
+        // library page (emby_note, e.g. 微风), never the server
+        // connection address client.server holds.
+        let remark = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !remark.isEmpty { parts.append(remark) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -921,7 +926,10 @@ private struct ResumeListCard: View {
                         } placeholder: {
                             Color.clear
                         }
-                        .frame(maxWidth: 64, maxHeight: 16)
+                        // 24 tall: at 16 the squarish studio marks
+                        // (Universal, Pearl, CFGC) shrank to stamps
+                        // (he flagged them too small, 2026-12-01).
+                        .frame(maxWidth: 88, maxHeight: 24)
                     }
                 }
                 if let metaLine1 {
@@ -2919,7 +2927,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.68")
+                        Text("版本 2.69")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
