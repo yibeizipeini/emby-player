@@ -958,135 +958,54 @@ extension View {
     /// Long-press actions for item cards (he picked it 2026-12-01):
     /// 标记已看 / 标记未看, plus 移出继续观看 when the item holds a
     /// resume position — that one clears the position WITHOUT a
-    /// played mark. Deliberately NOT a system contextMenu: its
-    /// preview lifts and enlarges the card over the row, so the
-    /// card text overlapped the neighbours (his screenshot,
-    /// 2026-12-01, "图别动"). A long press opens a custom liquid-
-    /// glass overlay anchored at the card instead — first tried
-    /// as a system popover, but its own frosted shell wrapped the
-    /// glass in a hazy second layer (his screenshots, same day),
-    /// so the menu is now a fully custom single-glass overlay,
-    /// same surface as the player's panels. The card never moves.
-    /// Actions post .userDataDidChange so lists refresh.
+    /// played mark. System contextMenu by his final pick
+    /// (2026-12-01): custom overlays kept getting clipped by the
+    /// scroll containers; the system menu is presented in its own
+    /// layer and is always fully visible. Actions post
+    /// .userDataDidChange so lists refresh.
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient) -> some View {
         self.modifier(ItemUserDataMenu(item: item, client: client))
     }
 }
 
-/// Which item's long-press menu is open, app-wide. Exactly one
-/// menu at a time: per-cell @State let several stay open at
-/// once in the grids (and leaked onto recycled cells) — his
-/// screenshot from the Continue Watching page showed three
-/// menus open together (2026-12-01: "不能同时弹出那么多框，
-/// 只能弹出一个").
-final class ItemMenuCoordinator: ObservableObject {
-    static let shared = ItemMenuCoordinator()
-    @Published var openItemId: String?
-}
-
+/// System context menu (his pick, 2026-12-01 21:53, after three
+/// custom attempts): the menu is presented by the system in its
+/// own layer, so it can never be clipped by a scroll container,
+/// covered by a neighbour, or shown incomplete — the three
+/// failures of the per-card overlays (v2.65 pressed the title
+/// lines, v2.66 was clipped to a sliver by the home rows).
+/// Tap-elsewhere and scroll dismissal are native too. The known
+/// trade-off he accepted: the system lifts the card as the menu's
+/// preview. Actions post .userDataDidChange so lists refresh.
 private struct ItemUserDataMenu: ViewModifier {
     let item: EmbyItem
     let client: EmbyClient
-    @ObservedObject private var coordinator = ItemMenuCoordinator.shared
-    @State private var cardWidth: CGFloat = 0
 
-    private var showMenu: Bool { coordinator.openItemId == item.Id }
     private var hasResume: Bool { item.resumeTicks > 0 }
-    // Panel height: one 37pt row per action + divider + padding.
-    private var panelHeight: CGFloat { hasResume ? 93 : 52 }
-
-    private func setMenu(_ open: Bool) {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-            coordinator.openItemId = open ? item.Id : nil
-        }
-    }
 
     func body(content: Content) -> some View {
-        content
-            .background(GeometryReader { proxy in
-                Color.clear
-                    .onAppear { cardWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { _, w in cardWidth = w }
-            })
-            .onLongPressGesture(minimumDuration: 0.45) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                setMenu(true)
-            }
-            .zIndex(showMenu ? 100 : 0)
-            // Fully custom overlay, NOT a system popover: the popover
-            // wrapped the glass panel in its own frosted shell, so the
-            // menu looked double-layered / hazy and inconsistent
-            // between cards (his screenshots, 2026-12-01: "统一液态
-            // 玻璃，里面不要加啥灰蒙蒙的"). One single .glassEffect
-            // surface, same as the player's panels. The oversized
-            // clear layer is the tap-outside-to-dismiss catcher.
-            // Direction: the panel pops UPWARD from the card's top
-            // edge — anchored below at first, but hanging under the
-            // card it sat on the title/subtitle lines and the glass
-            // refraction garbled them (his screenshot, 2026-12-01:
-            // "液态玻璃往上面弹出，别朝下").
-            .overlay {
-                if showMenu {
-                    Color.clear
-                        .frame(width: 2400, height: 2400)
-                        .contentShape(Rectangle())
-                        .onTapGesture { setMenu(false) }
-                }
-            }
-            .overlay(alignment: .top) {
-                if showMenu {
-                    menuPanel
-                        .offset(y: -(panelHeight - 10))
-                        .transition(.opacity.combined(with: .scale(0.92, anchor: .bottom)))
-                }
-            }
-    }
-
-    private var menuPanel: some View {
-        VStack(spacing: 2) {
+        content.contextMenu {
             Button {
-                setMenu(false)
                 let target = item.UserData?.Played != true
                 Task {
                     try? await client.setPlayed(itemId: item.Id, played: target)
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                 }
             } label: {
-                menuRow(icon: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle",
-                        title: item.UserData?.Played == true ? "标记未看" : "标记已看",
-                        danger: false)
+                Label(item.UserData?.Played == true ? "标记未看" : "标记已看",
+                      systemImage: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle")
             }
             if hasResume {
-                Divider().padding(.horizontal, 12)
-                Button {
-                    setMenu(false)
+                Button(role: .destructive) {
                     Task {
                         try? await client.clearResume(itemId: item.Id)
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                     }
                 } label: {
-                    menuRow(icon: "clock.badge.xmark", title: "移出继续观看", danger: true)
+                    Label("移出继续观看", systemImage: "clock.badge.xmark")
                 }
             }
         }
-        .padding(6)
-        // Never wider than the card itself: at a fixed 230 the
-        // panel spilled into the neighbouring column in the
-        // two-column grids (same screenshot).
-        .frame(width: min(230, cardWidth > 0 ? cardWidth : 230))
-        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private func menuRow(icon: String, title: String, danger: Bool) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 15)).frame(width: 20)
-            Text(title).font(.system(size: 15, weight: .medium))
-            Spacer()
-        }
-        .foregroundStyle(danger ? Color.red : Color.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
     }
 }
 
@@ -2770,7 +2689,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.66")
+                        Text("版本 2.67")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
