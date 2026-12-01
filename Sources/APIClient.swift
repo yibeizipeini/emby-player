@@ -864,6 +864,24 @@ actor TMDBClient {
     /// w500 在大屏上糊（他 2026-11-30 指出不清晰）
     /// textless=true 时优先选无字海报（TMDB 里语言字段为空的那批），
     /// 轮播用它配 App 自己的 Logo，不和海报自带片名打架（他 2026-11-30 提醒）
+    private var externalIdCache: [Int: String] = [:]
+
+    /// IMDb id for an item, via TMDB's external_ids — SkipDB keys
+    /// its segments by IMDb id, TheIntroDB by TMDB id.
+    func imdbId(for item: EmbyItem) async -> String? {
+        guard let tmdbId = await tmdbId(for: item) else { return nil }
+        if let hit = externalIdCache[tmdbId] { return hit }
+        let mediaType = item.type == "Movie" ? "movie" : "tv"
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/external_ids")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let data = await tmdbData(for: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let imdb = obj["imdb_id"] as? String, !imdb.isEmpty else { return nil }
+        externalIdCache[tmdbId] = imdb
+        return imdb
+    }
+
     /// The TMDB id the artwork lookups resolve for this item,
     /// exposed for other id-keyed services (TheIntroDB segments).
     /// Episodes resolve through the series name, like the stills.
@@ -1326,5 +1344,64 @@ actor IntroDBClient {
         }
         guard let intro else { return credits.map { Segments(introEnd: 0, creditsStart: $0) } }
         return Segments(introStart: intro.0, introEnd: intro.1, creditsStart: credits)
+    }
+}
+
+// MARK: - SkipDB (second segment source)
+
+/// SkipDB (skipdb.tv): the open-data counterpart — crowdsourced
+/// intro/outro timestamps keyed by IMDb ID, data published under
+/// ODbL so it can never be locked away. Queried only to fill the
+/// kinds TheIntroDB left empty (per-kind fallback, TheIntroDB
+/// stays primary). Reading needs no key. Its duration parameter
+/// (seconds) enables its stream-length-aware timestamp shifting.
+actor SkipDBClient {
+    static let shared = SkipDBClient()
+
+    private var cache: [String: IntroDBClient.Segments?] = [:]
+
+    func segments(imdbId: String, season: Int?, episode: Int?, durationSec: Int?) async -> IntroDBClient.Segments? {
+        let key = "\(imdbId)|\(season ?? -1)|\(episode ?? -1)"
+        if let hit = cache[key] { return hit }
+        var comps = URLComponents(string: "https://api.skipdb.tv/api/segments")
+        var q = [URLQueryItem(name: "imdb_id", value: imdbId)]
+        if let season { q.append(URLQueryItem(name: "season", value: String(season))) }
+        if let episode { q.append(URLQueryItem(name: "episode", value: String(episode))) }
+        if let durationSec, durationSec > 0 { q.append(URLQueryItem(name: "duration", value: String(durationSec))) }
+        comps?.queryItems = q
+        var result: IntroDBClient.Segments?
+        if let url = comps?.url {
+            var req = URLRequest(url: url)
+            req.setValue("Neo iOS", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let segs = obj["segments"] as? [String: Any] {
+                result = Self.parse(segs)
+            }
+        }
+        cache[key] = result
+        return result
+    }
+
+    /// Shape: {"intro": {"start_ms": 229500, "end_ms": 246500} | null,
+    /// "outro": {"start_ms": 3434000, ...} | null, ...} — the API
+    /// returns the single best segment per kind.
+    private static func parse(_ segs: [String: Any]) -> IntroDBClient.Segments? {
+        func ms(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        var intro: (Double, Double)?
+        if let seg = segs["intro"] as? [String: Any],
+           let end = ms(seg["end_ms"]), end > 0 {
+            intro = ((ms(seg["start_ms"]) ?? 0) / 1000, end / 1000)
+        }
+        var credits: Double?
+        if let seg = segs["outro"] as? [String: Any],
+           let start = ms(seg["start_ms"]), start > 0 {
+            credits = start / 1000
+        }
+        if let intro {
+            return IntroDBClient.Segments(introStart: intro.0, introEnd: intro.1, creditsStart: credits)
+        }
+        return credits.map { IntroDBClient.Segments(introEnd: 0, creditsStart: $0) }
     }
 }

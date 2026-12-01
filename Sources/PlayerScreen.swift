@@ -2078,17 +2078,34 @@ struct PlayerScreen: View {
         Task {
             guard let tmdbId = await TMDBClient.shared.tmdbId(for: item) else { return }
             let durationMs = item.RunTimeTicks.map { Int($0 / 10_000) }
-            let segs = await IntroDBClient.shared.segments(
-                tmdbId: tmdbId,
-                season: item.type == "Episode" ? item.ParentIndexNumber : nil,
-                episode: item.type == "Episode" ? item.IndexNumber : nil,
-                durationMs: durationMs)
-            guard currentItem.Id == item.Id, let segs else { return }
-            if segs.introEnd > 0 {
-                skipIntroRange = (segs.introStart, segs.introEnd)
+            let season = item.type == "Episode" ? item.ParentIndexNumber : nil
+            let episode = item.type == "Episode" ? item.IndexNumber : nil
+            let primary = await IntroDBClient.shared.segments(
+                tmdbId: tmdbId, season: season, episode: episode, durationMs: durationMs)
+            var intro: (start: Double, end: Double)?
+            if let primary, primary.introEnd > 0 { intro = (primary.introStart, primary.introEnd) }
+            var credits = primary?.creditsStart
+            var source = "theintrodb"
+            // Per-kind fallback: SkipDB fills only what TheIntroDB
+            // left empty (he approved the second source 2026-12-01).
+            if intro == nil || credits == nil,
+               let imdbId = await TMDBClient.shared.imdbId(for: item),
+               let fill = await SkipDBClient.shared.segments(
+                   imdbId: imdbId, season: season, episode: episode,
+                   durationSec: item.RunTimeTicks.map { Int($0 / 10_000_000) }) {
+                if intro == nil, fill.introEnd > 0 {
+                    intro = (fill.introStart, fill.introEnd)
+                    source += "+skipdb"
+                }
+                if credits == nil, fill.creditsStart != nil {
+                    credits = fill.creditsStart
+                    if !source.contains("skipdb") { source += "+skipdb" }
+                }
             }
-            skipCreditsStart = segs.creditsStart
-            PLog.add(.player, "introdb intro=\(segs.introEnd > 0 ? "\(segs.introStart)-\(segs.introEnd)" : "none") credits=\(segs.creditsStart.map { "\($0)" } ?? "none")")
+            guard currentItem.Id == item.Id else { return }
+            if let intro { skipIntroRange = intro }
+            skipCreditsStart = credits
+            PLog.add(.player, "segments src=\(source) intro=\(intro.map { "\($0.start)-\($0.end)" } ?? "none") credits=\(credits.map { "\($0)" } ?? "none")")
         }
     }
 

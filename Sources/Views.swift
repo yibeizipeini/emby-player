@@ -955,43 +955,78 @@ extension Notification.Name {
 }
 
 extension View {
-    /// Long-press menu for item cards (he picked it 2026-12-01):
+    /// Long-press actions for item cards (he picked it 2026-12-01):
     /// 标记已看 / 标记未看, plus 移出继续观看 when the item holds a
     /// resume position — that one clears the position WITHOUT a
-    /// played mark. Actions post .userDataDidChange so the home and
-    /// library lists refresh themselves.
+    /// played mark. Deliberately NOT a system contextMenu: its
+    /// preview lifts and enlarges the card over the row, so the
+    /// card text overlapped the neighbours (his screenshot,
+    /// 2026-12-01, "图别动"). A long press opens a custom liquid-
+    /// glass popover anchored at the card instead (he picked the
+    /// glass popover over a bottom action sheet, 2026-12-01) —
+    /// the card never moves. Actions post .userDataDidChange so
+    /// home/library lists refresh.
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient) -> some View {
-        self.contextMenu {
-            if item.UserData?.Played == true {
-                Button {
-                    Task {
-                        try? await client.setPlayed(itemId: item.Id, played: false)
-                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
-                    }
-                } label: {
-                    Label("标记未看", systemImage: "eye.slash")
-                }
-            } else {
-                Button {
-                    Task {
-                        try? await client.setPlayed(itemId: item.Id, played: true)
-                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
-                    }
-                } label: {
-                    Label("标记已看", systemImage: "checkmark.circle")
-                }
+        self.modifier(ItemUserDataMenu(item: item, client: client))
+    }
+}
+
+private struct ItemUserDataMenu: ViewModifier {
+    let item: EmbyItem
+    let client: EmbyClient
+    @State private var showMenu = false
+
+    func body(content: Content) -> some View {
+        content
+            .onLongPressGesture(minimumDuration: 0.45) {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                showMenu = true
             }
-            if item.resumeTicks > 0 {
-                Button(role: .destructive) {
-                    Task {
-                        try? await client.clearResume(itemId: item.Id)
-                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+            .popover(isPresented: $showMenu) {
+                VStack(spacing: 2) {
+                    Button {
+                        showMenu = false
+                        let target = item.UserData?.Played != true
+                        Task {
+                            try? await client.setPlayed(itemId: item.Id, played: target)
+                            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                        }
+                    } label: {
+                        menuRow(icon: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle",
+                                title: item.UserData?.Played == true ? "标记未看" : "标记已看",
+                                danger: false)
                     }
-                } label: {
-                    Label("移出继续观看", systemImage: "xmark.circle")
+                    if item.resumeTicks > 0 {
+                        Divider().padding(.horizontal, 12)
+                        Button {
+                            showMenu = false
+                            Task {
+                                try? await client.clearResume(itemId: item.Id)
+                                NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                            }
+                        } label: {
+                            menuRow(icon: "clock.badge.xmark", title: "移出继续观看", danger: true)
+                        }
+                    }
                 }
+                .padding(6)
+                .frame(width: 230)
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20))
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(.clear)
             }
+    }
+
+    private func menuRow(icon: String, title: String, danger: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 15)).frame(width: 20)
+            Text(title).font(.system(size: 15, weight: .medium))
+            Spacer()
         }
+        .foregroundStyle(danger ? Color.red : Color.primary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
     }
 }
 
@@ -2664,7 +2699,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.63")
+                        Text("版本 2.64")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
