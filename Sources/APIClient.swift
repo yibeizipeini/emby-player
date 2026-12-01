@@ -95,6 +95,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         let Played: Bool?
         let PlayedPercentage: Double?
         let IsFavorite: Bool?
+        let LastPlayedDate: String?
     }
 
     var resumeTicks: Int64 {

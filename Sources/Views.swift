@@ -1004,6 +1004,7 @@ struct DetailView: View {
     @State private var episodes: [EmbyItem] = []
     @State private var people: [EmbyPerson] = []
     @State private var selectedSeason: Int?
+    @State private var didJumpToResume = false
     @State private var selectedPerson: EmbyPerson?
     @State private var playItem: EmbyItem?
     @State private var logoURL: URL?
@@ -1334,10 +1335,37 @@ struct DetailView: View {
 
     // MARK: play button + resume progress
 
+    /// The episode playback resumes at — the single source of truth
+    /// shared by the play button, the initial season pick and the
+    /// episode strip's auto-scroll, so all three always agree with
+    /// Continue Watching. (The old code took the FIRST episode with
+    /// a saved position, which is often an earlier episode than the
+    /// one Continue Watching shows — his 2026-12-01 report that the
+    /// two progress readings disagreed.) Priority: the episode
+    /// Continue Watching handed us, else the most recently played
+    /// episode still holding a position, else the last such episode
+    /// in list order.
+    private var resumeEpisode: EmbyItem? {
+        guard isSeries, !episodes.isEmpty else { return nil }
+        if item.type == "Episode",
+           let match = episodes.first(where: { $0.Id == item.Id }),
+           match.resumeTicks > 0 {
+            return match
+        }
+        let withPosition = episodes.filter { $0.resumeTicks > 0 }
+        guard !withPosition.isEmpty else { return nil }
+        if withPosition.contains(where: { !($0.UserData?.LastPlayedDate ?? "").isEmpty }) {
+            return withPosition.max(by: {
+                ($0.UserData?.LastPlayedDate ?? "") < ($1.UserData?.LastPlayedDate ?? "")
+            })
+        }
+        return withPosition.last
+    }
+
     private var playTarget: EmbyItem? {
         if isSeries {
             if episodes.isEmpty { return nil }
-            if let r = episodes.first(where: { $0.resumeTicks > 0 }) { return r }
+            if let r = resumeEpisode { return r }
             if let u = episodes.first(where: { $0.UserData?.Played != true }) { return u }
             return episodes.first
         }
@@ -1523,6 +1551,18 @@ struct DetailView: View {
         return episodes.filter { $0.ParentIndexNumber == s }
     }
 
+    /// One-shot per detail load: slide the episode strip so the
+    /// resume episode sits at its leading edge (he 2026-12-01:
+    /// entering the page should jump straight to the episode being
+    /// played). The flag keeps later manual season switches from
+    /// yanking the strip back.
+    private func jumpToResumeIfNeeded(_ proxy: ScrollViewProxy) {
+        guard !didJumpToResume, let target = resumeEpisode,
+              shownEpisodes.contains(where: { $0.Id == target.Id }) else { return }
+        didJumpToResume = true
+        proxy.scrollTo(target.Id, anchor: .leading)
+    }
+
     @ViewBuilder
     private var episodesBlock: some View {
         if !episodes.isEmpty {
@@ -1550,17 +1590,23 @@ struct DetailView: View {
                         }
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(shownEpisodes) { ep in
-                            Button {
-                                playItem = ep
-                            } label: {
-                                EpisodeCard(episode: ep)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(shownEpisodes) { ep in
+                                Button {
+                                    playItem = ep
+                                } label: {
+                                    EpisodeCard(episode: ep)
+                                }
+                                .buttonStyle(.plain)
+                                .id(ep.Id)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .onAppear { jumpToResumeIfNeeded(proxy) }
+                    .onChange(of: selectedSeason) { _ in jumpToResumeIfNeeded(proxy) }
+                    .onChange(of: episodes) { _ in jumpToResumeIfNeeded(proxy) }
                 }
             }
         }
@@ -1575,6 +1621,7 @@ struct DetailView: View {
         people = []
         episodes = []
         selectedSeason = nil
+        didJumpToResume = false
         logoURL = nil
         localTrailers = []
         tmdbTrailers = []
@@ -1607,7 +1654,7 @@ struct DetailView: View {
         if base.type == "Series" {
             episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
             if selectedSeason == nil {
-                if let r = episodes.first(where: { $0.resumeTicks > 0 }), let s = r.ParentIndexNumber {
+                if let r = resumeEpisode, let s = r.ParentIndexNumber {
                     selectedSeason = s
                 } else {
                     selectedSeason = seasonNumbers.first
@@ -2613,7 +2660,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.61")
+                        Text("版本 2.62")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
