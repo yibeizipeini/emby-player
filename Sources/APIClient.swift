@@ -418,7 +418,7 @@ final class EmbyClient: ObservableObject {
         let (_, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(code) else {
-            PLog.add(.player, "clearResume \(itemId) failed http=\(code)")
+            PLog.error(.player, "clearResume \(itemId) failed http=\(code)")
             throw NSError(domain: "EmbyPlayer", code: code,
                           userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
         }
@@ -640,7 +640,7 @@ final class EmbyClient: ObservableObject {
                 }
                 PLog.add(.player, "prewarm \(item.Id) \(got)B in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
             } catch {
-                PLog.add(.player, "prewarm \(item.Id) failed: \(error.localizedDescription)")
+                PLog.error(.player, "prewarm \(item.Id) failed: \(error.localizedDescription)")
             }
         }
     }

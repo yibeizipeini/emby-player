@@ -1197,6 +1197,10 @@ struct DetailView: View {
     // the instance instead of loading cold. The old 64KB prewarm
     // still runs alongside as a cheap first touch.
     @State private var precache = PrecacheBox()
+    // Bumped when a consumed precache is re-armed: the hidden
+    // player view is keyed on it, so a bump rebuilds the view
+    // (and its mpv instance) around the fresh box.
+    @State private var precacheGen = 0
     @State private var mediaInfoExpanded = false
     @State private var mediaInfoItem: EmbyItem? = nil
     @State private var mediaInfoLoading = false
@@ -1222,10 +1226,11 @@ struct DetailView: View {
             // Hidden precache player: 2x2 and effectively invisible,
             // but in the hierarchy so its mpv instance runs and
             // buffers the play target (capped, paused, silent).
-            if let target = playTarget {
+            if let target = precacheTarget {
                 MPVPlayerView(coordinator: precache.coordinator,
                               url: client.directStreamURL(target),
                               options: precacheOptions(for: target))
+                    .id(precacheGen)
                     .frame(width: 2, height: 2)
                     .opacity(0.01)
                     .allowsHitTesting(false)
@@ -1268,7 +1273,7 @@ struct DetailView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .fullScreenCover(item: $playItem) { p in
+        .fullScreenCover(item: $playItem, onDismiss: { rearmPrecacheIfNeeded() }) { p in
             PlayerScreen(item: p,
                          precache: (precache.targetId == p.Id
                                     && precache.coordinator.playerLayer != nil) ? precache : nil)
@@ -1286,9 +1291,9 @@ struct DetailView: View {
         // Prewarm the play target's stream once it is known (and
         // again if it changes, e.g. the resume episode resolves
         // after the episode list lands): see prewarmStream.
-        .task(id: playTarget?.Id) {
-            precache.targetId = playTarget?.Id
-            if let target = playTarget { client.prewarmStream(for: target) }
+        .task(id: precacheTarget?.Id) {
+            precache.targetId = precacheTarget?.Id
+            if let target = precacheTarget { client.prewarmStream(for: target) }
         }
         // Long-press actions on episode cards (mark watched / clear
         // resume) post this; refresh the episode strip in place.
@@ -2085,6 +2090,40 @@ struct DetailView: View {
                     .onChange(of: episodes) { _ in jumpToResumeIfNeeded(proxy) }
                 }
             }
+        }
+    }
+
+    /// Continue Watching hands us the episode itself: its stream
+    /// URL and resume point are known at first render, long before
+    /// the series record and episode list land, so the precache
+    /// starts on it immediately instead of waiting for load() to
+    /// finish (his call 2026-12-02 on the slow-start analysis: the
+    /// server's ~3s first-byte delay starts burning at tap time).
+    private var earlyTarget: EmbyItem? {
+        item.type == "Episode" ? item : nil
+    }
+
+    private var precacheTarget: EmbyItem? { playTarget ?? earlyTarget }
+
+    /// Back on this page after a play session: if the precache
+    /// was adopted, its layer is gone and the old setup never
+    /// re-armed, so the next play started cold (12.2s in the
+    /// 2026-12-02 log). Refresh the resume data first (the start
+    /// point moved while he watched), then swap in a fresh box
+    /// and rebuild the hidden player so the next tap adopts too.
+    private func rearmPrecacheIfNeeded() {
+        guard precache.coordinator.playerLayer == nil,
+              precache.targetId != nil else { return }
+        Task {
+            if isSeries {
+                episodes = await fetchEpisodesIfSeries(current)
+            } else if let d = try? await client.fetchItemDetail(id: current.Id) {
+                detail = d
+            }
+            precache = PrecacheBox()
+            precache.targetId = precacheTarget?.Id
+            precacheGen += 1
+            if let t = precacheTarget { client.prewarmStream(for: t) }
         }
     }
 
@@ -3034,9 +3073,10 @@ struct SettingsView: View {
     @AppStorage("skip_segments_enabled") private var skipSegmentsEnabled = true
     @State private var logFileURL: URL?
     @AppStorage("log_upload_token") private var logUploadToken = ""
+    @AppStorage("tmdb_api_key") private var tmdbApiKey = ""
     @State private var logUploadStatus = "" 
     @State private var cacheSizeText: String = "计算中"
-    @State private var cacheCleared = false
+    @State private var toastText: String?
 
     var body: some View {
         ZStack {
@@ -3067,13 +3107,24 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 settingsIcon("trash", .red)
-                                Text(cacheCleared ? "已清除" : "清除缓存")
+                                Text("清除缓存")
                                     .foregroundStyle(Color(UIColor.label))
                                 Spacer()
                             }
                             .padding(14)
                         }
                         .buttonStyle(.plain)
+                    }
+                    .glassCard(cornerRadius: 14)
+
+                    sectionHeader("数据")
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            settingsIcon("key", .orange)
+                            SecureField("", text: $tmdbApiKey, prompt: Text("TMDB API 密钥").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                .foregroundStyle(Color(UIColor.label))
+                        }
+                        .padding(14)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -3096,7 +3147,7 @@ struct SettingsView: View {
                         }
                         HStack(spacing: 12) {
                             settingsIcon("key", .purple)
-                            SecureField("", text: $logUploadToken, prompt: Text("日志上传令牌（粘贴一次）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            SecureField("", text: $logUploadToken, prompt: Text("日志上传令牌").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                 .foregroundStyle(Color(UIColor.label))
                         }
                         .padding(14)
@@ -3117,7 +3168,7 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 settingsIcon("arrow.up.doc", .green)
-                                Text("上传日志到服务器")
+                                Text("上传日志")
                                     .foregroundStyle(Color(UIColor.label))
                                 Spacer()
                                 if !logUploadStatus.isEmpty {
@@ -3134,6 +3185,7 @@ struct SettingsView: View {
                             PLog.clear()
                             ALog.clear()
                             refreshLogFile()
+                            showToast("已清空")
                         } label: {
                             HStack(spacing: 12) {
                                 settingsIcon("trash", .red)
@@ -3151,7 +3203,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.74")
+                        Text("版本 2.75")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3171,6 +3223,21 @@ struct SettingsView: View {
                 .padding()
             }
         }
+        .overlay(alignment: .top) {
+            if let toastText {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text(toastText)
+                        .font(.subheadline).bold()
+                }
+                .foregroundColor(Color(UIColor.label))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .navigationTitle("设置")
         .onAppear { refreshLogFile(); refreshCacheSize() }
     }
@@ -3188,8 +3255,23 @@ struct SettingsView: View {
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: Date(timeIntervalSince1970: 0)
         ) {}
-        cacheCleared = true
         refreshCacheSize()
+        showToast("已清除")
+    }
+
+    /// 顶部弹出胶囊回执（磊哥 2026-12-02 定的，取代按钮文字
+    /// 变「已清除」还一直挂着的旧做法）：弹一下，2 秒自动收；
+    /// 清除缓存、清空日志共用同一个。
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            toastText = text
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toastText == text {
+                withAnimation(.easeOut(duration: 0.25)) { toastText = nil }
+            }
+        }
     }
 
     private func refreshLogFile() {

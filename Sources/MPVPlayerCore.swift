@@ -435,6 +435,7 @@ public final class MPVPlayerViewController: UIViewController {
         mpv = mpv_create()
         if mpv == nil {
             print("MPVPlayerCore: failed creating mpv context")
+            PLog.error(.player, "failed creating mpv context")
             return
         }
 
@@ -1063,6 +1064,10 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             recomputeState()
         case MPV_END_FILE_REASON_ERROR:
             failedFlag = true
+            // The one true playback-failure chokepoint: log it as
+            // an error, which also auto-uploads both logs to his
+            // server (his call 2026-12-02).
+            PLog.error(.player, "playback failed, end-file error \(error)")
             recomputeState()
         default:
             // STOP / REDIRECT / QUIT: a replacement loadfile follows or

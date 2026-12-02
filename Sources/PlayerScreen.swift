@@ -39,6 +39,15 @@ enum PLog {
         UserDefaults.standard.set(old, forKey: key)
     }
 
+    /// A genuine failure entry (not routine tracing): logging it
+    /// also triggers an automatic upload of both logs to his
+    /// server (his call 2026-12-02), so the evidence is already
+    /// there when he reports a problem.
+    static func error(_ cat: Cat, _ msg: String) {
+        add(cat, msg)
+        LogUploader.uploadOnError()
+    }
+
     static func text() -> String {
         UserDefaults.standard.string(forKey: key) ?? ""
     }
@@ -63,6 +72,9 @@ enum ALog {
         old += "[\(f.string(from: Date()))] [APP] \(msg)\n"
         if old.count > 60_000 { old = String(old.suffix(60_000)) }
         UserDefaults.standard.set(old, forKey: key)
+        // Every ALog entry is an app-side failure by design, so
+        // each one is an upload trigger (throttled in LogUploader).
+        LogUploader.uploadOnError()
     }
 
     static func text() -> String {
@@ -83,7 +95,7 @@ enum ALog {
 enum LogUploader {
     static func upload(token: String) async -> Bool {
         guard !token.isEmpty,
-              let url = URL(string: "https://food.yibeizipeini.eu.org/neologs/upload") else { return false }
+              let url = URL(string: "https://neo.yibeizipeini.eu.org/upload") else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue(token, forHTTPHeaderField: "X-Log-Token")
@@ -94,6 +106,27 @@ enum LogUploader {
         guard let (_, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
         return true
+    }
+
+    /// Error-triggered auto upload (his call 2026-12-02): a
+    /// playback or app error landing in either log pushes both
+    /// logs to his server on its own. Uses the token he pasted
+    /// into Settings (no token, no upload). Throttled to once
+    /// per 5 minutes so an error burst — a grid of posters all
+    /// failing at once — does not flood the server, and delayed
+    /// a few seconds so the triggering entry itself is included.
+    private static var lastAutoUpload = Date.distantPast
+    static func uploadOnError() {
+        let token = (UserDefaults.standard.string(forKey: "log_upload_token") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastAutoUpload) > 300 else { return }
+        lastAutoUpload = now
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            _ = await upload(token: token)
+        }
     }
 }
 
@@ -1556,7 +1589,7 @@ struct PlayerScreen: View {
                 }
                 guard let sid else {
                     episodesError = "这集没有剧集信息"
-                    PLog.add(.episodes, "episode load failed: no SeriesId")
+                    PLog.error(.episodes, "episode load failed: no SeriesId")
                     return
                 }
                 let eps = try await client.fetchEpisodes(seriesId: sid)
@@ -1565,7 +1598,7 @@ struct PlayerScreen: View {
                 PLog.add(.episodes, "episode load finished count=\(eps.count)")
             } catch {
                 episodesError = "加载失败，点重试"
-                PLog.add(.episodes, "episode load error \(error.localizedDescription)")
+                PLog.error(.episodes, "episode load error \(error.localizedDescription)")
             }
         }
     }
