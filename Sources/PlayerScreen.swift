@@ -1061,12 +1061,6 @@ struct PlayerScreen: View {
                         Text("字幕")
                             .font(.headline)
                             .foregroundColor(.white)
-                        if !subtitleInfos.isEmpty {
-                            Text("\(subtitleInfos.count) 条")
-                                .font(.caption).bold()
-                                .foregroundColor(.white.opacity(0.55))
-                                .lineLimit(1)
-                        }
                         Spacer()
                         Button {
                             closeSubtitles()
@@ -1142,9 +1136,6 @@ struct PlayerScreen: View {
                         Text("音轨")
                             .font(.headline)
                             .foregroundColor(.white)
-                        Text("共 \(audioTracks.count) 条")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.55))
                         Spacer()
                         Button {
                             closeAudio()
