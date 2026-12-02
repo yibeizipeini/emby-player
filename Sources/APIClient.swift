@@ -766,9 +766,12 @@ struct TMDBWork: Identifiable, Hashable {
     let overview: String?
     // Only filled for search-tab recommendations (trending):
     // the detail fallback page needs a backdrop and the
-    // original-language title for library matching.
-    let backdropURL: URL? = nil
-    let originalTitle: String? = nil
+    // original-language title for library matching. Must be
+    // `var` with defaults: a `let = nil` constant is excluded
+    // from the memberwise initializer, so the trending/search
+    // constructors passing them failed to compile (build #132).
+    var backdropURL: URL? = nil
+    var originalTitle: String? = nil
 
     var id: String { "\(mediaType)-\(tmdbId)" }
 
