@@ -3121,7 +3121,10 @@ struct SettingsView: View {
                     VStack(spacing: 0) {
                         HStack(spacing: 12) {
                             settingsIcon("key", .orange)
-                            SecureField("", text: $tmdbApiKey, prompt: Text("TMDB API 密钥").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            Text("TMDB API 密钥")
+                                .foregroundStyle(Color(UIColor.label))
+                            SecureField("", text: $tmdbApiKey, prompt: Text("未设置").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                .multilineTextAlignment(.trailing)
                                 .foregroundStyle(Color(UIColor.label))
                         }
                         .padding(14)
@@ -3147,7 +3150,10 @@ struct SettingsView: View {
                         }
                         HStack(spacing: 12) {
                             settingsIcon("key", .purple)
-                            SecureField("", text: $logUploadToken, prompt: Text("日志上传令牌").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            Text("日志上传令牌")
+                                .foregroundStyle(Color(UIColor.label))
+                            SecureField("", text: $logUploadToken, prompt: Text("未设置").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                .multilineTextAlignment(.trailing)
                                 .foregroundStyle(Color(UIColor.label))
                         }
                         .padding(14)
@@ -3203,7 +3209,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.75")
+                        Text("版本 2.76")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
