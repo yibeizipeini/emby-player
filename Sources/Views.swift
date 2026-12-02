@@ -1866,13 +1866,20 @@ struct DetailView: View {
         }
     }
 
-    @ViewBuilder
     private func mediaSourceView(_ ms: EmbyMediaSource, index: Int, total: Int) -> some View {
         let streams = ms.MediaStreams ?? []
         let video = streams.first { $0.type == "Video" }
         let audios = streams.filter { $0.type == "Audio" }
         let subs = streams.filter { $0.type == "Subtitle" }
-        VStack(alignment: .leading, spacing: 6) {
+        var fileParts: [String] = []
+        if let c = ms.Container, !c.isEmpty { fileParts.append(c.uppercased()) }
+        if let b = ms.Bitrate, b > 0 {
+            fileParts.append(String(format: "%.1f Mbps", Double(b) / 1_000_000))
+        }
+        if let sz = ms.Size, sz > 0 {
+            fileParts.append(ByteCountFormatter.string(fromByteCount: sz, countStyle: .file))
+        }
+        return VStack(alignment: .leading, spacing: 6) {
             if total > 1 {
                 Text(ms.Name ?? "版本 \(index + 1)")
                     .font(.subheadline.weight(.semibold))
@@ -1884,14 +1891,6 @@ struct DetailView: View {
                 if let range = rangeSummary(v) {
                     infoRow("动态范围", range)
                 }
-            }
-            var fileParts: [String] = []
-            if let c = ms.Container, !c.isEmpty { fileParts.append(c.uppercased()) }
-            if let b = ms.Bitrate, b > 0 {
-                fileParts.append(String(format: "%.1f Mbps", Double(b) / 1_000_000))
-            }
-            if let sz = ms.Size, sz > 0 {
-                fileParts.append(ByteCountFormatter.string(fromByteCount: sz, countStyle: .file))
             }
             if !fileParts.isEmpty {
                 infoRow("文件", fileParts.joined(separator: " · "))

@@ -1194,6 +1194,7 @@ public struct MPVPlayerView {
 /// mpv instance and demuxer cache) is reused, so what the detail
 /// page buffered is what plays. Owned by DetailView as @State;
 /// PlayerScreen's dismantle resets it like any coordinator.
+@MainActor
 public final class PrecacheBox {
     public let coordinator = MPVPlayerView.Coordinator()
     public var targetId: String?
