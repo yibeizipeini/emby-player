@@ -3085,6 +3085,7 @@ struct SettingsView: View {
     @State private var logUploadStatus = "" 
     @State private var cacheSizeText: String = "计算中"
     @State private var toastText: String?
+    @State private var secretEditor: SecretKind?
 
     var body: some View {
         ZStack {
@@ -3127,15 +3128,7 @@ struct SettingsView: View {
 
                     sectionHeader("数据")
                     VStack(spacing: 0) {
-                        HStack(spacing: 12) {
-                            settingsIcon("key", .orange)
-                            Text("TMDB API 密钥")
-                                .foregroundStyle(Color(UIColor.label))
-                            SecureField("", text: $tmdbApiKey, prompt: Text("未设置").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                                .multilineTextAlignment(.trailing)
-                                .foregroundStyle(Color(UIColor.label))
-                        }
-                        .padding(14)
+                        secretRow(kind: .tmdb)
                     }
                     .glassCard(cornerRadius: 14)
 
@@ -3156,15 +3149,7 @@ struct SettingsView: View {
                             .buttonStyle(.plain)
                             Divider().padding(.leading, 56)
                         }
-                        HStack(spacing: 12) {
-                            settingsIcon("key", .purple)
-                            Text("日志上传令牌")
-                                .foregroundStyle(Color(UIColor.label))
-                            SecureField("", text: $logUploadToken, prompt: Text("未设置").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                                .multilineTextAlignment(.trailing)
-                                .foregroundStyle(Color(UIColor.label))
-                        }
-                        .padding(14)
+                        secretRow(kind: .logToken)
                         Divider().padding(.leading, 56)
                         Button {
                             logUploadStatus = "上传中…"
@@ -3217,7 +3202,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.77")
+                        Text("版本 2.78")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3254,6 +3239,11 @@ struct SettingsView: View {
         }
         .navigationTitle("设置")
         .onAppear { refreshLogFile(); refreshCacheSize() }
+        .sheet(item: $secretEditor) { kind in
+            SecretEditorSheet(title: kind.title, hint: kind.hint, initial: secretValue(kind)) { value in
+                setSecret(kind, value)
+            }
+        }
     }
 
     private func refreshCacheSize() {
@@ -3394,4 +3384,142 @@ struct SettingsView: View {
         .padding(14)
     }
 
+    // MARK: Secrets （两处密钥改成点开小窗输入，磊哥 2026-12-02）
+
+    private enum SecretKind: String, Identifiable {
+        case tmdb, logToken
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .tmdb: return "TMDB API 密钥"
+            case .logToken: return "日志上传令牌"
+            }
+        }
+        var iconColor: Color {
+            switch self {
+            case .tmdb: return .orange
+            case .logToken: return .purple
+            }
+        }
+        var hint: String {
+            switch self {
+            case .tmdb: return "拉取 TMDB 海报和剧照用，粘贴后点保存，只存这台手机。"
+            case .logToken: return "上传日志时服务器核对的口令，粘贴后点保存，只存这台手机。"
+            }
+        }
+    }
+
+    private func secretValue(_ kind: SecretKind) -> String {
+        switch kind {
+        case .tmdb: return tmdbApiKey
+        case .logToken: return logUploadToken
+        }
+    }
+
+    private func setSecret(_ kind: SecretKind, _ value: String) {
+        switch kind {
+        case .tmdb: tmdbApiKey = value
+        case .logToken: logUploadToken = value
+        }
+    }
+
+    private func secretRow(kind: SecretKind) -> some View {
+        Button {
+            secretEditor = kind
+        } label: {
+            HStack(spacing: 12) {
+                settingsIcon("key", kind.iconColor)
+                Text(kind.title)
+                    .foregroundStyle(Color(UIColor.label))
+                Spacer()
+                Text(secretValue(kind).isEmpty ? "未设置" : "已设置")
+                    .foregroundStyle(Color(UIColor.secondaryLabel))
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(UIColor.tertiaryLabel))
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+}
+
+/// 密钥编辑小窗：点设置里的密钥行弹出来，里面一个输入框
+/// （带小眼睛可看明文）、保存/取消，已有值时还能清除。
+private struct SecretEditorSheet: View {
+    let title: String
+    let hint: String
+    let initial: String
+    let onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @State private var reveal = false
+
+    init(title: String, hint: String, initial: String, onSave: @escaping (String) -> Void) {
+        self.title = title
+        self.hint = hint
+        self.initial = initial
+        self.onSave = onSave
+        _draft = State(initialValue: initial)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppBackground()
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Group {
+                            if reveal {
+                                TextField("", text: $draft)
+                            } else {
+                                SecureField("", text: $draft)
+                            }
+                        }
+                        .font(.body.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        Button { reveal.toggle() } label: {
+                            Image(systemName: reveal ? "eye.slash" : "eye")
+                                .foregroundStyle(Color(UIColor.secondaryLabel))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(12)
+                    .glassCard(cornerRadius: 12)
+                    Text(hint)
+                        .font(.footnote)
+                        .foregroundStyle(Color(UIColor.secondaryLabel))
+                    if !initial.isEmpty {
+                        Button(role: .destructive) {
+                            onSave("")
+                            dismiss()
+                        } label: {
+                            Text("清除这处密钥")
+                        }
+                        .padding(.top, 4)
+                    }
+                    Spacer()
+                }
+                .padding()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(draft.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
 }
