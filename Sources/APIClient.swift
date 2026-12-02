@@ -534,6 +534,22 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
+    /// Every episode's media sources in ONE call, keyed by
+    /// episode Id — the series media-info section shows all
+    /// episodes (his ask 2026-12-02 23:21), and per-episode
+    /// detail fetches would take one round trip each.
+    func fetchEpisodeSources(seriesId: String) async -> [String: [EmbyMediaSource]] {
+        let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=MediaSources"
+        let req = makeRequest(path: path)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let result = try? JSONDecoder().decode(ItemsResult.self, from: data) else { return [:] }
+        var out: [String: [EmbyMediaSource]] = [:]
+        for ep in result.Items {
+            if let s = ep.MediaSources, !s.isEmpty { out[ep.Id] = s }
+        }
+        return out
+    }
+
     /// Season-level CommunityRating straight from the server's own
     /// season items, keyed by season number. Often empty - depends
     /// on what the server's metadata providers filled in.
@@ -1161,6 +1177,51 @@ actor TMDBClient {
                 originalTitle: d["original_title"] as? String
             )
         }
+    }
+
+    /// The random-recommendation pool (his pick 2026-12-02
+    /// 23:24: 「随机推荐」): TMDB discover, movies + series, the
+    /// first two popularity pages of each. The search tab
+    /// shuffles this pool and shows a slice; a shuffle button
+    /// draws a fresh slice from the same pool.
+    func fetchDiscoverPool() async -> [TMDBWork] {
+        guard !apiKey.isEmpty else { return [] }
+        var pool: [TMDBWork] = []
+        for mediaType in ["movie", "tv"] {
+            for page in 1...2 {
+                var comps = URLComponents(string: "https://api.themoviedb.org/3/discover/\(mediaType)")
+                comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                                     URLQueryItem(name: "language", value: "zh-CN"),
+                                     URLQueryItem(name: "sort_by", value: "popularity.desc"),
+                                     URLQueryItem(name: "vote_average.gte", value: "7"),
+                                     URLQueryItem(name: "vote_count.gte", value: "50"),
+                                     URLQueryItem(name: "page", value: String(page))]
+                guard let url = comps?.url, let data = await tmdbData(for: url),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let results = json["results"] as? [[String: Any]] else { continue }
+                pool.append(contentsOf: results.compactMap { d -> TMDBWork? in
+                    guard let id = (d["id"] as? NSNumber)?.intValue else { return nil }
+                    let title = (mediaType == "movie" ? d["title"] : d["name"]) as? String
+                    guard let title, !title.isEmpty else { return nil }
+                    return TMDBWork(
+                        tmdbId: id,
+                        mediaType: mediaType,
+                        title: title,
+                        date: (mediaType == "movie" ? d["release_date"] : d["first_air_date"]) as? String,
+                        posterURL: (d["poster_path"] as? String)
+                            .flatMap { URL(string: "https://image.tmdb.org/t/p/w342" + $0) },
+                        character: nil,
+                        popularity: (d["popularity"] as? NSNumber)?.doubleValue ?? 0,
+                        overview: d["overview"] as? String,
+                        backdropURL: (d["backdrop_path"] as? String)
+                            .flatMap { URL(string: "https://image.tmdb.org/t/p/w1280" + $0) },
+                        originalTitle: (mediaType == "movie" ? d["original_title"] : d["original_name"]) as? String
+                    )
+                })
+            }
+        }
+        var seen = Set<String>()
+        return pool.filter { seen.insert("\($0.mediaType)-\($0.tmdbId)").inserted }
     }
 
     /// Title search across TMDB movies + series, for the search

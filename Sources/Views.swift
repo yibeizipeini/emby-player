@@ -1230,6 +1230,10 @@ struct DetailView: View {
     // (and its mpv instance) around the fresh box.
     @State private var precacheGen = 0
     @State private var mediaInfoExpanded = false
+    /// Series media info covers ALL episodes (his ask 2026-12-02
+    /// 23:21): episode Id -> its media sources, one fetch.
+    @State private var episodeSources: [String: [EmbyMediaSource]] = [:]
+    @State private var episodeInfoLoaded = false
     @State private var mediaInfoItem: EmbyItem? = nil
     @State private var mediaInfoFetchedSources: [EmbyMediaSource]? = nil
     @State private var mediaInfoProbe: MPVStreamProbe? = nil
@@ -1328,7 +1332,10 @@ struct DetailView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .fullScreenCover(item: $playItem, onDismiss: { rearmPrecacheIfNeeded() }) { p in
+        .fullScreenCover(item: $playItem, onDismiss: {
+            rearmPrecacheIfNeeded()
+            Task { await refreshAfterPlayback() }
+        }) { p in
             PlayerScreen(item: p,
                          precache: (precache.targetId == p.Id
                                     && precache.coordinator.playerLayer != nil) ? precache : nil)
@@ -1930,11 +1937,6 @@ struct DetailView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color(UIColor.secondaryLabel))
                     Spacer()
-                    if isSeries, let t = playTarget {
-                        Text(mediaTargetLabel(t))
-                            .font(.caption)
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
-                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -1946,13 +1948,6 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func mediaTargetLabel(_ t: EmbyItem) -> String {
-        if let s = t.ParentIndexNumber, let e = t.IndexNumber {
-            return "第\(s)季第\(e)集"
-        }
-        return ""
-    }
-
     private var mediaInfoSources: [EmbyMediaSource]? {
         if let s = mediaInfoFetchedSources, !s.isEmpty { return s }
         if let s = mediaInfoItem?.MediaSources, !s.isEmpty { return s }
@@ -1961,6 +1956,18 @@ struct DetailView: View {
     }
 
     private func loadMediaInfoIfNeeded() async {
+        // Series: the section covers ALL episodes (his ask
+        // 2026-12-02 23:21) — one fetch for every episode's
+        // sources, then the existing target flow below still
+        // runs so the play target keeps its mpv probe rows.
+        if isSeries, !episodeInfoLoaded, !mediaInfoLoading {
+            mediaInfoLoading = true
+            let all = await client.fetchEpisodeSources(seriesId: current.Id)
+            episodeSources = all
+            episodeInfoLoaded = true
+            mediaInfoLoading = false
+            PLog.add(.ui, "media info episodes: \(all.count)/\(episodes.count) have sources")
+        }
         // Sources on hand but WITHOUT stream details are not
         // enough: the section then renders only file names and
         // sizes (his report 2026-12-02) — pull the full item,
@@ -2029,9 +2036,60 @@ struct DetailView: View {
         PLog.add(.ui, "media info probe empty after waiting")
     }
 
+    private var sortedEpisodesForInfo: [EmbyItem] {
+        episodes.sorted {
+            (($0.ParentIndexNumber ?? 0), ($0.IndexNumber ?? 0))
+                < (($1.ParentIndexNumber ?? 0), ($1.IndexNumber ?? 0))
+        }
+    }
+
+    private func episodeInfoTitle(_ ep: EmbyItem) -> String {
+        var parts: [String] = []
+        if let s = ep.ParentIndexNumber, let e = ep.IndexNumber {
+            parts.append("第\(s)季第\(e)集")
+        } else if let e = ep.IndexNumber {
+            parts.append("第\(e)集")
+        }
+        if !ep.Name.isEmpty { parts.append(ep.Name) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Series media info: one group per episode — the mpv probe
+    /// rows ride along in the play target's group (the only
+    /// episode the precache has actually opened).
+    private var seriesMediaInfoContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(sortedEpisodesForInfo.enumerated()), id: \.offset) { idx, ep in
+                if idx > 0 { Divider() }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(episodeInfoTitle(ep))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(UIColor.label))
+                        .lineLimit(1)
+                    if ep.Id == playTarget?.Id, let probe = mediaInfoProbe {
+                        probeInfoView(probe)
+                    }
+                    if let srcs = episodeSources[ep.Id] ?? (ep.Id == playTarget?.Id ? mediaInfoSources : nil),
+                       !srcs.isEmpty {
+                        ForEach(Array(srcs.enumerated()), id: \.offset) { sidx, ms in
+                            if sidx > 0 { Divider() }
+                            mediaSourceView(ms, index: sidx, total: srcs.count)
+                        }
+                    } else if ep.Id != playTarget?.Id || mediaInfoProbe == nil {
+                        Text("暂无媒体信息")
+                            .font(.footnote)
+                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var mediaInfoContent: some View {
-        if let sources = mediaInfoSources {
+        if isSeries, episodeInfoLoaded {
+            seriesMediaInfoContent
+        } else if let sources = mediaInfoSources {
             VStack(alignment: .leading, spacing: 14) {
                 if let probe = mediaInfoProbe,
                    !sources.contains(where: { !($0.MediaStreams ?? []).isEmpty }) {
@@ -2451,6 +2509,25 @@ struct DetailView: View {
     private func resolveLogo(for base: EmbyItem) async -> URL? {
         if let l = client.logoURL(base) { return l }
         return await TMDBClient.shared.fetchLogoURL(for: base)
+    }
+
+    /// After the player closes, the server-side resume position
+    /// has moved on (Continue Watching shows the new time), but
+    /// this page still renders the user data from when it first
+    /// loaded — his report 2026-12-02 23:17: watched 11 minutes,
+    /// home updated, the detail page's time didn't. Refetch just
+    /// the item and its episode list; TMDB extras don't change.
+    private func refreshAfterPlayback() async {
+        if tmdbWork != nil { return }
+        if let d = try? await client.fetchItemDetail(id: current.Id) {
+            detail = d
+            isFavorite = d.UserData?.IsFavorite ?? isFavorite
+            isPlayed = d.UserData?.Played ?? isPlayed
+        }
+        if isSeries {
+            let eps = await fetchEpisodesIfSeries(current)
+            if !eps.isEmpty { episodes = eps }
+        }
     }
 
     private func fetchEpisodesIfSeries(_ base: EmbyItem) async -> [EmbyItem] {
@@ -3095,7 +3172,14 @@ struct SearchView: View {
     @State private var results: [EmbyItem] = []
     @State private var tmdbResults: [TMDBWork] = []
     @State private var recs: [TMDBWork] = []
+    /// Random-recommendation pool (TMDB discover, movies +
+    /// series); `recs` is a shuffled slice of it.
+    @State private var recPool: [TMDBWork] = []
     @State private var busy = false
+
+    private func shuffleRecs() {
+        recs = Array(recPool.shuffled().prefix(18))
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12)]
 
@@ -3104,14 +3188,29 @@ struct SearchView: View {
             AppBackground()
             ScrollView {
                 if keyword.isEmpty {
-                    // 没输入时给推荐影片（TMDB 本周热门，他 2026-12-02
-                    // 选的 1 号方案）：点任意一部都进详情页
+                    // 没输入时给推荐影片：随机推荐（他 2026-12-02
+                    // 23:24 定）——从 TMDB 发现池（电影+剧集、评分
+                    // 7 分以上）里随机抽 18 部，标题旁的换一批
+                    // 按钮再抽一轮。点任意一部都进详情页
                     if !recs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("推荐影片")
-                                .font(.headline)
-                                .foregroundStyle(Color(UIColor.label))
-                                .padding(.horizontal)
+                            HStack {
+                                Text("推荐影片")
+                                    .font(.headline)
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                Button {
+                                    shuffleRecs()
+                                } label: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(Color(UIColor.secondaryLabel))
+                                        .frame(width: 32, height: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal)
                             LazyVGrid(columns: columns, spacing: 16) {
                                 ForEach(recs) { work in
                                     NavigationLink(value: work) {
@@ -3153,8 +3252,15 @@ struct SearchView: View {
             Task { await doSearch() }
         }
         .task {
-            if recs.isEmpty {
-                recs = await TMDBClient.shared.fetchTrendingMovies()
+            if recPool.isEmpty {
+                recPool = await TMDBClient.shared.fetchDiscoverPool()
+                if recPool.isEmpty {
+                    // Discover unavailable (e.g. no key): fall
+                    // back to the old weekly-trending list.
+                    recs = await TMDBClient.shared.fetchTrendingMovies()
+                } else {
+                    shuffleRecs()
+                }
             }
         }
         .overlay { if busy { ProgressView().tint(Color(UIColor.label)) } }
@@ -3618,7 +3724,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.84")
+                        Text("版本 2.85")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

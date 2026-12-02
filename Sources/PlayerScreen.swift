@@ -929,6 +929,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(geo.size.width - 32, 280))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
                 .padding(.bottom, 98)
@@ -1119,6 +1120,7 @@ struct PlayerScreen: View {
                 }
                 .frame(width: min(geo.size.width - 32, 280))
                 .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.35), radius: 24, x: 0, y: -6)
                 .padding(.trailing, 16)
                 .padding(.bottom, 98)
