@@ -1185,7 +1185,21 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         // sitting in the error state. Fresh-load the same URL
         // instead — same engine, same resume point.
         if failedFlag, let u = url {
-            set(url: u, options: options)
+            // Fresh load, inlined: set(url:options:) is
+            // @MainActor-isolated and this method is not (build
+            // #139 error), so do its reload steps directly —
+            // same state reset, same loadFile with the resume
+            // point.
+            prefetchedURL = nil
+            fileLoaded = false
+            didAutoPickSubtitle = false
+            endedFlag = false
+            failedFlag = false
+            cachedTracks = []
+            coordinator?.subtitleModel.updateInfos([], selectedID: nil)
+            state = .preparing
+            recomputeState()
+            viewController.loadFile(u, start: options.startPlayTime)
             play()
             PLog.add(.player, "adopted precache had failed, fresh reload")
             return
