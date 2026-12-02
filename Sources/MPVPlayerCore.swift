@@ -1176,6 +1176,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     /// loaded file for PlayerScreen's readyToPlay path (its
     /// handlers were attached after the real load events fired),
     /// and unpause. No reload anywhere — the cache is the point.
+    @MainActor
     public func adoptFromPrecache() {
         guard options.precache else { return }
         viewController.restoreAudioForAdoption()
