@@ -1705,7 +1705,7 @@ struct PlayerScreen: View {
                 VStack(alignment: .leading, spacing: 3) {
                     // 文字列吃掉剩余宽度，右侧徽章不许被挤出面板（他 2026-11-30 指出「播放中」超出面板右缘）
                     Text(episodeRowTitle(ep))
-                        .font(.subheadline).bold()
+                        .font(.footnote).bold()
                         .foregroundColor(.white)
                         .lineLimit(1)
                         // 不许缩小字体（他 2026-12-02 看截图说播放中
@@ -1715,10 +1715,10 @@ struct PlayerScreen: View {
                         // 截断，字号与其它集保持一致
                     if let ov = ep.Overview, !ov.isEmpty {
                         // 简介字号必须明显小于标题（他 2026-12-02 看
-                        // 截图说简介比标题还大）：标题 subheadline、
-                        // 时长行 caption，简介再降一档用 caption2
+                        // 截图先说简介比标题还大、又说标题和简介都
+                        // 调小）：现行标题 footnote 粗体、简介 10 点
                         Text(ov)
-                            .font(.caption2)
+                            .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.55))
                             .lineLimit(2)
                     }
@@ -1762,29 +1762,35 @@ struct PlayerScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         // 时长与已看百分比移进图里（他 2026-12-02 要求）：与详情页
         // EpisodeCard 同款徽章——时长右下角、已看百分比左下角；
-        // 文字列里原来的那行随之去掉
-        .overlay(alignment: .bottomTrailing) {
-            if let ticks = ep.RunTimeTicks, ticks > 0 {
-                thumbBadge(formatTime(Double(ticks) / 10_000_000))
+        // 文字列里原来的那行随之去掉。两个徽章必须在同一行里
+        // 用 Spacer 隔开：最初写成两个独立 overlay，104 点宽的
+        // 小图上「已看 53%」+「01:00」总宽超过图宽、糊成一团
+        // （他 2026-12-02 21:54 截图实锤）；字号也从 caption2
+        // 降到 9 点，否则一小时以上的时长徽章能占半张图
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 2) {
+                if ep.UserData?.Played != true,
+                   let pct = ep.UserData?.PlayedPercentage, pct > 0 {
+                    thumbBadge("已看 \(Int(pct))%")
+                }
+                Spacer(minLength: 2)
+                if let ticks = ep.RunTimeTicks, ticks > 0 {
+                    thumbBadge(formatTime(Double(ticks) / 10_000_000))
+                }
             }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if ep.UserData?.Played != true,
-               let pct = ep.UserData?.PlayedPercentage, pct > 0 {
-                thumbBadge("已看 \(Int(pct))%")
-            }
+            .padding(3)
         }
     }
 
     private func thumbBadge(_ text: String) -> some View {
         Text(text)
-            .font(.caption2).bold()
+            .font(.system(size: 8, weight: .bold))
             .foregroundColor(.white)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
+            .lineLimit(1)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 1)
             .background(Color.black.opacity(0.55))
             .clipShape(Capsule())
-            .padding(4)
     }
 
     private func episodeRowTitle(_ ep: EmbyItem) -> String {

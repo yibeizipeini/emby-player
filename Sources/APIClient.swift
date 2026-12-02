@@ -393,17 +393,39 @@ final class EmbyClient: ObservableObject {
     }
 
     /// Drop an item out of Continue Watching WITHOUT marking it
-    /// played: zero the saved position and clear the played flag
-    /// through the user-data update endpoint.
-    ///
-    /// The body must round-trip the item's CURRENT user data with
-    /// only the resume fields zeroed. A partial body with just the
-    /// three resume fields came back 2xx but the position did not
-    /// stick server-side — the card reappeared on the next Resume
-    /// reload (his report, 2026-12-02: "移出了又回来"). The result
-    /// is PLogged either way; the old try? at the call site hid
-    /// every failure.
+    /// played. Three paths in order, each VERIFIED before the
+    /// next is tried (his drivemby server ACKs writes with 2xx
+    /// that do not stick — a partial user-data body first, then
+    /// even the full round-trip version in v2.70; his report
+    /// 2026-12-02 21:41: still not leaving the list):
+    /// 1. Emby's dedicated HideFromResume endpoint, verified
+    ///    against a fresh Resume list read.
+    /// 2. Zero the position via the user-data update endpoint,
+    ///    round-tripping the item's current user data; verified
+    ///    by re-reading the position.
+    /// 3. Played/unplayed toggle: marking played zeroes the
+    ///    position server-side; unmarking restores only the flag.
+    /// Every step is PLogged, and total failure is a PLog.error,
+    /// so the auto-uploaded log shows which path his server
+    /// actually honors.
     func clearResume(itemId: String) async throws {
+        // Path 1: the dedicated endpoint Emby's own web client
+        // uses for this exact action. Servers without it answer
+        // 404 and we fall through.
+        let hideReq = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/HideFromResume", method: "POST")
+        if let (_, resp) = try? await URLSession.shared.data(for: hideReq) {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if (200..<300).contains(code) {
+                let stillListed = (try? await fetchResume(limit: 50))?.contains { $0.Id == itemId } ?? false
+                PLog.add(.player, "clearResume hideFromResume http=\(code) stillListed=\(stillListed)")
+                if !stillListed { return }
+            } else {
+                PLog.add(.player, "clearResume hideFromResume http=\(code)")
+            }
+        }
+        // Path 2: zero the position through the user-data update
+        // endpoint, round-tripping the item's current user data
+        // (a partial body came back 2xx but did not stick).
         let ud = (try? await fetchItemDetail(id: itemId))?.UserData
         var payload: [String: Any] = [
             "Played": false,
@@ -422,7 +444,30 @@ final class EmbyClient: ObservableObject {
             throw NSError(domain: "EmbyPlayer", code: code,
                           userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
         }
-        PLog.add(.player, "clearResume \(itemId) ok http=\(code)")
+        PLog.add(.player, "clearResume \(itemId) userdata ok http=\(code)")
+        if await resumePosition(itemId: itemId) == 0 { return }
+        // Path 3 (his server kept the position through both writes
+        // above — the verify line in the log proves it): marking
+        // played zeroes the position server-side, and unmarking
+        // restores the flag without restoring the position.
+        PLog.add(.player, "clearResume \(itemId) position survived userdata write, trying played-toggle")
+        try? await setPlayed(itemId: itemId, played: true)
+        try? await setPlayed(itemId: itemId, played: false)
+        if await resumePosition(itemId: itemId) == 0 {
+            PLog.add(.player, "clearResume \(itemId) played-toggle cleared it")
+            return
+        }
+        PLog.error(.player, "clearResume \(itemId) STILL has position after all paths")
+        throw NSError(domain: "EmbyPlayer", code: -2,
+                      userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
+    }
+
+    /// The resume position the server currently holds for an
+    /// item, re-read fresh (clearResume's verification step).
+    private func resumePosition(itemId: String) async -> Int64 {
+        let ticks = (try? await fetchItemDetail(id: itemId))?.UserData?.PlaybackPositionTicks ?? 0
+        PLog.add(.player, "clearResume verify \(itemId) positionTicks=\(ticks)")
+        return ticks
     }
 
     // MARK: - Library

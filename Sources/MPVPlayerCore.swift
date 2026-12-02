@@ -517,6 +517,26 @@ public final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    /// Rotation insurance (his screenshot, 2026-12-02 21:50:
+    /// after rotating, the picture stayed squeezed into a
+    /// portrait-width strip on the left of the landscape screen
+    /// — the metal layer never picked up the new size). During
+    /// a size transition, pin the layer to the INCOMING size
+    /// alongside the animation, not just whenever layout
+    /// happens to pass.
+    public override func viewWillTransition(to size: CGSize,
+                                            with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.metalLayer.frame = CGRect(origin: .zero, size: size)
+            if size.width > 1, size.height > 1 {
+                self.metalLayer.drawableSize = CGSize(
+                    width: size.width * self.metalLayer.contentsScale,
+                    height: size.height * self.metalLayer.contentsScale)
+            }
+        })
+    }
+
     private func setupMpv() {
         guard !didSetup else { return }
         didSetup = true

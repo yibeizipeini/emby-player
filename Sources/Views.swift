@@ -2952,6 +2952,12 @@ struct TMDBDetailView: View {
                 mirrorBody
             }
         }
+        // Must sit on the destination's root: buried inside the
+        // switch branch (on mirrorBody) it never reached the nav
+        // stack, so the iOS 26 glass system back button showed
+        // ALONGSIDE the page's own round back button (his
+        // screenshot, 2026-12-02 21:52: two chevrons stacked).
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await resolve()
             await loadExtras()
@@ -3817,7 +3823,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.82")
+                        Text("版本 2.83")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3855,13 +3861,21 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .onAppear { refreshLogFile(); refreshCacheSize() }
         .overlay {
-            if let kind = secretEditor {
-                SecretEditorSheet(title: kind.title, hint: kind.hint, initial: secretValue(kind),
-                                  onSave: { value in setSecret(kind, value) },
-                                  onClose: { secretEditor = nil })
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    .zIndex(1)
+            ZStack {
+                if secretEditor != nil {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .onTapGesture { secretEditor = nil }
+                        .transition(.opacity)
+                }
+                if let kind = secretEditor {
+                    SecretEditorSheet(title: kind.title, hint: kind.hint, initial: secretValue(kind),
+                                      onSave: { value in setSecret(kind, value) },
+                                      onClose: { secretEditor = nil })
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
             }
+            .zIndex(1)
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: secretEditor)
     }
@@ -4089,11 +4103,13 @@ private struct SecretEditorSheet: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .onTapGesture { onClose() }
-            VStack(alignment: .leading, spacing: 14) {
+        // Card only — the dim lives in the presenting overlay
+        // with its OWN opacity-only transition. It used to sit
+        // inside this view, where the sheet's scale transition
+        // shrank the full-screen dim along with the card and
+        // the screen edges (top first) flashed undimmed while
+        // opening (his recording, 2026-12-02 21:56: 顶部会闪一下).
+        VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center) {
                     headerButton("取消") { onClose() }
                     Spacer()
@@ -4145,7 +4161,6 @@ private struct SecretEditorSheet: View {
             .shadow(color: .black.opacity(0.28), radius: 26, x: 0, y: 12)
             .padding(.horizontal, 24)
             .onTapGesture {}
-        }
     }
 
     private func headerButton(_ text: String, action: @escaping () -> Void) -> some View {
