@@ -3314,7 +3314,7 @@ struct TMDBDetailView: View {
         let names = [work.title, work.originalTitle].compactMap { $0 }.filter { !$0.isEmpty }
         var candidates: [EmbyItem] = []
         for name in names {
-            if let items = try? await client.fetchItems(types: "Movie,Series", search: name, limit: 30) {
+            if let items = try? await client.fetchItems(parentId: "", types: "Movie,Series", recursive: true, search: name) {
                 candidates.append(contentsOf: items)
             }
         }
