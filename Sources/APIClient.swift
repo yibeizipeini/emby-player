@@ -527,6 +527,28 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(EmbyItem.self, from: data)
     }
 
+    private struct PlaybackInfoResponse: Decodable {
+        let MediaSources: [EmbyMediaSource]?
+    }
+
+    /// The playback-info endpoint: the one response a server
+    /// must give in full, because clients decide playback from
+    /// it — MediaSources here carry their complete MediaStreams
+    /// even on servers whose item endpoints strip them (his
+    /// drivemby server, 2026-12-02: media info still showed only
+    /// a file size after the full-detail fetch).
+    func fetchPlaybackSources(id: String) async throws -> [EmbyMediaSource] {
+        let path = "/Items/\(id)/PlaybackInfo?UserId=\(userId)"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "UserId": userId,
+            "MaxStreamingBitrate": 140_000_000,
+        ])
+        let req = makeRequest(path: path, method: "POST", body: body)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let resp = try JSONDecoder().decode(PlaybackInfoResponse.self, from: data)
+        return resp.MediaSources ?? []
+    }
+
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {

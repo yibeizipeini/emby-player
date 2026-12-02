@@ -1203,6 +1203,7 @@ struct DetailView: View {
     @State private var precacheGen = 0
     @State private var mediaInfoExpanded = false
     @State private var mediaInfoItem: EmbyItem? = nil
+    @State private var mediaInfoFetchedSources: [EmbyMediaSource]? = nil
     @State private var mediaInfoLoading = false
     @State private var logoURL: URL?
     @State private var isFavorite = false
@@ -1833,6 +1834,7 @@ struct DetailView: View {
     }
 
     private var mediaInfoSources: [EmbyMediaSource]? {
+        if let s = mediaInfoFetchedSources, !s.isEmpty { return s }
         if let s = mediaInfoItem?.MediaSources, !s.isEmpty { return s }
         if let s = playTarget?.MediaSources, !s.isEmpty { return s }
         return nil
@@ -1853,6 +1855,15 @@ struct DetailView: View {
         } else if mediaInfoItem == nil,
                   let full = try? await client.fetchItemDetail(id: target.Id) {
             mediaInfoItem = full
+        }
+        // Still no stream details anywhere: ask the playback-info
+        // endpoint, the one response the server must give in full.
+        let stillBare = !(mediaInfoSources ?? [])
+            .contains { !($0.MediaStreams ?? []).isEmpty }
+        if stillBare,
+           let sources = try? await client.fetchPlaybackSources(id: target.Id),
+           sources.contains(where: { !($0.MediaStreams ?? []).isEmpty }) {
+            mediaInfoFetchedSources = sources
         }
     }
 
@@ -3202,7 +3213,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.78")
+                        Text("版本 2.79")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3403,8 +3414,8 @@ struct SettingsView: View {
         }
         var hint: String {
             switch self {
-            case .tmdb: return "拉取 TMDB 海报和剧照用，粘贴后点保存，只存这台手机。"
-            case .logToken: return "上传日志时服务器核对的口令，粘贴后点保存，只存这台手机。"
+            case .tmdb: return "用于拉取TMDB海报和剧照，粘贴后保存。"
+            case .logToken: return "上传日志时服务器核对的口令，粘贴后点保存。"
             }
         }
     }
@@ -3497,7 +3508,7 @@ private struct SecretEditorSheet: View {
                             onSave("")
                             dismiss()
                         } label: {
-                            Text("清除这处密钥")
+                            Text("清除密钥")
                         }
                         .padding(.top, 4)
                     }
