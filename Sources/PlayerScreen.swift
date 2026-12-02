@@ -655,10 +655,10 @@ struct PlayerScreen: View {
                             reportStopped()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(.white)
-                                .frame(width: 38, height: 38)
-                                .glassEffect(.clear, in: Circle())
+                                .frame(width: 40, height: 40)
+                                .glassEffect(.regular, in: Circle())
                                 // The one chrome button that had no explicit
                                 // hit shape: with glassEffect the tap could
                                 // miss it entirely (his 2026-11-29 report:
@@ -909,7 +909,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.14), in: Circle())
+                                .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
@@ -1082,7 +1082,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.14), in: Circle())
+                                .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
@@ -1157,9 +1157,10 @@ struct PlayerScreen: View {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(Color.white.opacity(0.14)))
-                                .contentShape(Circle())
+                                .frame(width: 28, height: 28)
+                                .glassEffect(.regular, in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1234,7 +1235,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.14), in: Circle())
+                                .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
@@ -1641,7 +1642,7 @@ struct PlayerScreen: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.14), in: Circle())
+                                .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }

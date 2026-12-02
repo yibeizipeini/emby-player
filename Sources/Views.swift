@@ -1275,9 +1275,16 @@ struct DetailView: View {
         // screenshot 2026-12-03 00:02: two circles at different
         // heights) and the scroll-view-overlay original ate its
         // taps (23:59). One button, on the outermost layer,
-        // always live. Style: the big frosted-glass circle he
-        // picked from the double-button screenshot (22:10) —
-        // the TOP one; the dark lower one is gone by construction.
+        // always live. Style (his final word 2026-12-03
+        // 00:42-00:45, close-up crop provided): PURE frosted
+        // glass, no tint — the warm translucent circle that
+        // takes the poster's color; a systemBackground tint
+        // rendered it near-black in dark appearance, i.e. the
+        // dark button he had rejected. Size: unified at 40pt
+        // with the player's overview-sheet close button (the
+        // system glass circle he pointed at, 2026-12-03 00:47)
+        // — the StillViewer and trailer close buttons were
+        // changed to the same 40pt to match.
         .overlay(alignment: .topLeading) {
             if !suppressBackButton {
                 Button {
@@ -1285,10 +1292,10 @@ struct DetailView: View {
                     dismiss()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundColor(Color(UIColor.label))
-                        .frame(width: 56, height: 56)
-                        .glassEffect(.regular.tint(Color(UIColor.systemBackground).opacity(0.55)), in: Circle())
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular, in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -2684,9 +2691,9 @@ struct StillViewer: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundColor(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 40, height: 40)
                             .glassEffect(.regular, in: Circle())
                             .contentShape(Circle())
                     }
@@ -2732,9 +2739,9 @@ struct TrailerPlayerView: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 40, height: 40)
                     .glassEffect(.regular, in: Circle())
                     .contentShape(Circle())
             }
@@ -3683,7 +3690,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.86")
+                        Text("版本 2.87")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
