@@ -17,7 +17,8 @@ final class PlaybackProgressBox {
 /// In-app playback diagnostic log: no computer needed. Records taps,
 /// control visibility, player state and track loads so a controls or
 /// subtitle failure can be diagnosed from evidence instead of guesses.
-/// Exported from Settings -> 播放诊断.
+/// Exported from Settings -> 诊断日志 (as the player log;
+/// non-playback events live in ALog below, exported separately).
 enum PLog {
     private static let key = "player_debug_log"
 
@@ -44,6 +45,136 @@ enum PLog {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+/// App-wide diagnostic log, kept apart from the player log at his
+/// request (2026-12-02): everything that is not playback — image
+/// loads, app-level failures — lands here, so a playback problem
+/// can be exported without the app noise and vice versa.
+/// Exported from Settings -> 诊断日志.
+enum ALog {
+    private static let key = "app_debug_log"
+
+    static func add(_ msg: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        var old = UserDefaults.standard.string(forKey: key) ?? ""
+        old += "[\(f.string(from: Date()))] [APP] \(msg)\n"
+        if old.count > 60_000 { old = String(old.suffix(60_000)) }
+        UserDefaults.standard.set(old, forKey: key)
+    }
+
+    static func text() -> String {
+        UserDefaults.standard.string(forKey: key) ?? ""
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+/// Uploads both logs to his own server (his idea, 2026-12-02) so he
+/// never has to export and send files by hand: the receiver lives
+/// on the canteen box under /neologs/, and Muse pulls the files
+/// from there over SSH. The shared token is NOT in the source (the
+/// repo is public): he pastes it once into Settings, it stays in
+/// UserDefaults like the TMDB key.
+enum LogUploader {
+    static func upload(token: String) async -> Bool {
+        guard !token.isEmpty,
+              let url = URL(string: "https://food.yibeizipeini.eu.org/neologs/upload") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "X-Log-Token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: String] = ["player": PLog.text(), "app": ALog.text()]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard req.httpBody != nil else { return false }
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return true
+    }
+}
+
+/// Minimal stored (uncompressed) ZIP writer: just enough to pack
+/// the two .log files into one shareable bundle (his ask,
+/// 2026-12-02: settings show one log entry, sharing packs both
+/// files automatically). No dependency, deterministic layout.
+enum ZipStore {
+    private static func le16(_ v: UInt16) -> [UInt8] {
+        [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]
+    }
+    private static func le32(_ v: UInt32) -> [UInt8] {
+        (0..<4).map { UInt8((v >> UInt32(8 * $0)) & 0xFF) }
+    }
+    private static let crcTable: [UInt32] = (0...255).map { i in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1) }
+        return c
+    }
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in data { crc = crcTable[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8) }
+        return crc ^ 0xFFFF_FFFF
+    }
+    static func zip(files: [(name: String, data: Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        for f in files {
+            let nameData = Data(f.name.utf8)
+            let crc = crc32(f.data)
+            let size = UInt32(f.data.count)
+            let offset = UInt32(out.count)
+            var lh = Data()
+            lh.append(contentsOf: le32(0x04034b50))
+            lh.append(contentsOf: le16(20))
+            lh.append(contentsOf: le16(0x0800))
+            lh.append(contentsOf: le16(0))
+            lh.append(contentsOf: le16(0))
+            lh.append(contentsOf: le16(0))
+            lh.append(contentsOf: le32(crc))
+            lh.append(contentsOf: le32(size))
+            lh.append(contentsOf: le32(size))
+            lh.append(contentsOf: le16(UInt16(nameData.count)))
+            lh.append(contentsOf: le16(0))
+            out.append(lh)
+            out.append(nameData)
+            out.append(f.data)
+            var cd = Data()
+            cd.append(contentsOf: le32(0x02014b50))
+            cd.append(contentsOf: le16(20))
+            cd.append(contentsOf: le16(20))
+            cd.append(contentsOf: le16(0x0800))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le32(crc))
+            cd.append(contentsOf: le32(size))
+            cd.append(contentsOf: le32(size))
+            cd.append(contentsOf: le16(UInt16(nameData.count)))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le16(0))
+            cd.append(contentsOf: le32(0))
+            cd.append(contentsOf: le32(offset))
+            central.append(cd)
+            central.append(nameData)
+        }
+        let cdStart = UInt32(out.count)
+        out.append(central)
+        var eocd = Data()
+        eocd.append(contentsOf: le32(0x06054b50))
+        eocd.append(contentsOf: le16(0))
+        eocd.append(contentsOf: le16(0))
+        eocd.append(contentsOf: le16(UInt16(files.count)))
+        eocd.append(contentsOf: le16(UInt16(files.count)))
+        eocd.append(contentsOf: le32(UInt32(central.count)))
+        eocd.append(contentsOf: le32(cdStart))
+        eocd.append(contentsOf: le16(0))
+        out.append(eocd)
+        return out
     }
 }
 

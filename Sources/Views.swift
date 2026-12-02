@@ -3033,6 +3033,8 @@ struct SettingsView: View {
     @AppStorage("appearance_mode") private var appearanceMode = 0
     @AppStorage("skip_segments_enabled") private var skipSegmentsEnabled = true
     @State private var logFileURL: URL?
+    @AppStorage("log_upload_token") private var logUploadToken = ""
+    @State private var logUploadStatus = "" 
     @State private var cacheSizeText: String = "计算中"
     @State private var cacheCleared = false
 
@@ -3075,13 +3077,13 @@ struct SettingsView: View {
                     }
                     .glassCard(cornerRadius: 14)
 
-                    sectionHeader("播放诊断")
+                    sectionHeader("日志")
                     VStack(spacing: 0) {
                         if let url = logFileURL {
                             ShareLink(item: url) {
                                 HStack(spacing: 12) {
                                     settingsIcon("doc.text", .blue)
-                                    Text("导出播放日志")
+                                    Text("导出日志")
                                         .foregroundStyle(Color(UIColor.label))
                                     Spacer()
                                     Image(systemName: "square.and.arrow.up")
@@ -3092,8 +3094,45 @@ struct SettingsView: View {
                             .buttonStyle(.plain)
                             Divider().padding(.leading, 56)
                         }
+                        HStack(spacing: 12) {
+                            settingsIcon("key", .purple)
+                            SecureField("", text: $logUploadToken, prompt: Text("日志上传令牌（粘贴一次）").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                .foregroundStyle(Color(UIColor.label))
+                        }
+                        .padding(14)
+                        Divider().padding(.leading, 56)
+                        Button {
+                            logUploadStatus = "上传中…"
+                            let token = logUploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                let ok = await LogUploader.upload(token: token)
+                                if ok {
+                                    let f = DateFormatter()
+                                    f.dateFormat = "HH:mm"
+                                    logUploadStatus = "已上传 " + f.string(from: Date())
+                                } else {
+                                    logUploadStatus = "上传失败"
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIcon("arrow.up.doc", .green)
+                                Text("上传日志到服务器")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                if !logUploadStatus.isEmpty {
+                                    Text(logUploadStatus)
+                                        .font(.footnote)
+                                        .foregroundStyle(Color(UIColor.secondaryLabel))
+                                }
+                            }
+                            .padding(14)
+                        }
+                        .buttonStyle(.plain)
+                        Divider().padding(.leading, 56)
                         Button {
                             PLog.clear()
+                            ALog.clear()
                             refreshLogFile()
                         } label: {
                             HStack(spacing: 12) {
@@ -3112,7 +3151,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.73")
+                        Text("版本 2.74")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3154,8 +3193,15 @@ struct SettingsView: View {
     }
 
     private func refreshLogFile() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("emby-player-log.txt")
-        try? PLog.text().write(to: url, atomically: true, encoding: .utf8)
+        // 设置里只出一个「日志」导出（磊哥 2026-12-02 定）：分享时
+        // 自动打包成 zip，里面是两个独立 .log 文件（播放器一个、
+        // App 一个）；记录与上传也仍然是两个 log 各走各的。
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("emby-logs.zip")
+        let zip = ZipStore.zip(files: [
+            (name: "emby-player.log", data: Data(PLog.text().utf8)),
+            (name: "emby-app.log", data: Data(ALog.text().utf8)),
+        ])
+        try? zip.write(to: url, options: .atomic)
         logFileURL = url
     }
 

@@ -78,16 +78,16 @@ final class ImageCacheStore {
         do {
             let (d, resp) = try await URLSession.shared.data(from: url)
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                PLog.add(.player, "img load http=\(http.statusCode) \(url.host ?? "?")")
+                ALog.add("img load http=\(http.statusCode) \(url.host ?? "?")")
                 return nil
             }
             data = d
         } catch {
-            PLog.add(.player, "img load failed \(url.host ?? "?"): \(error.localizedDescription)")
+            ALog.add("img load failed \(url.host ?? "?"): \(error.localizedDescription)")
             return nil
         }
         guard let img = UIImage(data: data) else {
-            PLog.add(.player, "img undecodable \(data.count)B \(url.host ?? "?")")
+            ALog.add("img undecodable \(data.count)B \(url.host ?? "?")")
             return nil
         }
         mem.setObject(img, forKey: url as NSURL)
