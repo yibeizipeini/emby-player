@@ -72,6 +72,13 @@ public final class MPVOptions {
     /// image subtitles natively the moment a track is selected, so
     /// there is nothing to configure here.
     public var isSeekImageSubtitle: Bool = false
+    /// Detail-page precache mode (his ask 2026-12-02): this instance
+    /// exists only to buffer the play target ahead of time. It loads
+    /// paused, with no audio track and no audio session; PlayerScreen
+    /// adopts the very same instance on play so the buffered data
+    /// is what actually plays. Cache cap is the full 500 MB like a
+    /// normal player (his word 2026-12-02).
+    public var precache: Bool = false
     public init() {}
 }
 
@@ -388,6 +395,9 @@ public final class MPVPlayerViewController: UIViewController {
     weak var delegate: MPVEngineDelegate?
     var playUrl: URL?
     var playStartTime: TimeInterval = 0
+    // Set by the owning layer before the view loads when this
+    // instance is a detail-page precache (see MPVOptions.precache).
+    var precacheMode = false
     private var didSetup = false
     private var shuttingDown = false
     private var wasPlayingBeforeBackground = false
@@ -463,10 +473,18 @@ public final class MPVPlayerViewController: UIViewController {
 
         checkError(mpv_initialize(mpv))
 
-        // Play through the silent switch, as the old engine arranged
-        // internally; mpv's avfoundation output rides this session.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        if precacheMode {
+            // Precache: never audible, never moving. No audio track
+            // (restored on adoption), no audio session (opening a
+            // detail page must not cut off his music), paused from
+            // the first frame, and cache-pause off so the demuxer
+            // keeps filling while paused.
+            setPropertyString("aid", "no")
+            setPropertyString("cache-pause", "no")
+            setPropertyFlag("pause", true)
+        } else {
+            activateAudioSession()
+        }
 
         mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG)
         mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
@@ -575,6 +593,21 @@ public final class MPVPlayerViewController: UIViewController {
         var s = hex.trimmingCharacters(in: .whitespaces).uppercased()
         if !s.hasPrefix("#") { s = "#" + s }
         return s.count == 7 ? s : "#FFFFFF"
+    }
+
+    /// Play through the silent switch, as the old engine arranged
+    /// internally; mpv's avfoundation output rides this session.
+    /// Precache instances skip this until PlayerScreen adopts them.
+    func activateAudioSession() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    /// Adoption counterpart of the precache setup: bring the audio
+    /// track and the audio session back for real playback.
+    func restoreAudioForAdoption() {
+        setPropertyString("aid", "auto")
+        activateAudioSession()
     }
 
     // MARK: File loading / transport
@@ -881,6 +914,9 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         self.coordinator = coordinator
         self.player = MPVPlayer()
         self.viewController = MPVPlayerViewController()
+        if options.precache {
+            viewController.precacheMode = true
+        }
         player.layer = self
         viewController.delegate = self
         viewController.playUrl = url
@@ -934,6 +970,22 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         coordinator?.subtitleModel.updateInfos([], selectedID: nil)
         state = .preparing
         viewController.loadFile(url, start: options.startPlayTime)
+    }
+
+    /// PlayerScreen taking over a detail-page precache instance:
+    /// the file is already loaded (usually fully buffered around
+    /// the start position), so restore audio, re-announce the
+    /// loaded file for PlayerScreen's readyToPlay path (its
+    /// handlers were attached after the real load events fired),
+    /// and unpause. No reload anywhere — the cache is the point.
+    public func adoptFromPrecache() {
+        guard options.precache else { return }
+        viewController.restoreAudioForAdoption()
+        if fileLoaded {
+            engineDidLoadFile()
+        }
+        play()
+        PLog.add(.player, "adopted detail precache, no reload")
     }
 
     public func play() {
@@ -1135,6 +1187,17 @@ public struct MPVPlayerView {
         self.url = url
         self.options = options
     }
+}
+
+/// Carries a detail page's precache coordinator into
+/// PlayerScreen: the same coordinator (and therefore the same
+/// mpv instance and demuxer cache) is reused, so what the detail
+/// page buffered is what plays. Owned by DetailView as @State;
+/// PlayerScreen's dismantle resets it like any coordinator.
+public final class PrecacheBox {
+    public let coordinator = MPVPlayerView.Coordinator()
+    public var targetId: String?
+    public init() {}
 }
 
 extension MPVPlayerView: UIViewControllerRepresentable {

@@ -51,8 +51,13 @@ struct PlayerScreen: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
     let item: EmbyItem
+    /// Detail-page precache hand-off (when the played item is the
+    /// one the detail page has been buffering): the screen runs on
+    /// the precache's coordinator so its mpv instance — and its
+    /// cache — becomes the player.
+    let precache: PrecacheBox?
 
-    @StateObject private var coordinator = MPVPlayerView.Coordinator()
+    @StateObject private var coordinator: MPVPlayerView.Coordinator
     @StateObject private var progress = PlaybackProgressBoxWrapper()
     private let progressTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
     private let statusTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -154,8 +159,10 @@ struct PlayerScreen: View {
     @State private var lastBytesRead: Int64?
     @State private var speedSamples: [Int64] = []
 
-    init(item: EmbyItem) {
+    init(item: EmbyItem, precache: PrecacheBox? = nil) {
         self.item = item
+        self.precache = precache
+        _coordinator = StateObject(wrappedValue: precache?.coordinator ?? MPVPlayerView.Coordinator())
         _currentItem = State(initialValue: item)
         // Playback engine is mpv (MPVKit): every container and codec
         // (mkv, ass subtitles, ...) plays locally without transcoding.
@@ -415,6 +422,15 @@ struct PlayerScreen: View {
             systemVolume = AVAudioSession.sharedInstance().outputVolume
             applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
+        }
+        .onAppear {
+            // Adopt the detail page's precache instance (if any):
+            // restore its audio and unpause — the file and its
+            // buffered opening are already in this very player.
+            if let precache,
+               precache.coordinator.playerLayer?.options.precache == true {
+                precache.coordinator.playerLayer?.adoptFromPrecache()
+            }
         }
         .onReceive(progressTimer) { _ in reportProgress() }
         .onReceive(statusTimer) { _ in refreshStatus() }

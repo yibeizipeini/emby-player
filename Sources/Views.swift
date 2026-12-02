@@ -1191,6 +1191,15 @@ struct DetailView: View {
     @State private var didJumpToResume = false
     @State private var selectedPerson: EmbyPerson?
     @State private var playItem: EmbyItem?
+    // Detail-page precache (his ask 2026-12-02): a hidden player
+    // instance buffers the play target while he reads the page;
+    // tapping play hands this box to PlayerScreen, which adopts
+    // the instance instead of loading cold. The old 64KB prewarm
+    // still runs alongside as a cheap first touch.
+    @State private var precache = PrecacheBox()
+    @State private var mediaInfoExpanded = false
+    @State private var mediaInfoItem: EmbyItem? = nil
+    @State private var mediaInfoLoading = false
     @State private var logoURL: URL?
     @State private var isFavorite = false
     @State private var localTrailers: [EmbyItem] = []
@@ -1210,6 +1219,17 @@ struct DetailView: View {
     var body: some View {
         ZStack {
             detailGradientBackground
+            // Hidden precache player: 2x2 and effectively invisible,
+            // but in the hierarchy so its mpv instance runs and
+            // buffers the play target (capped, paused, silent).
+            if let target = playTarget {
+                MPVPlayerView(coordinator: precache.coordinator,
+                              url: client.directStreamURL(target),
+                              options: precacheOptions(for: target))
+                    .frame(width: 2, height: 2)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     posterHeader
@@ -1222,6 +1242,7 @@ struct DetailView: View {
                         trailersBlock
                         stillsBlock
                         castBlock
+                        mediaInfoBlock
                     }
                     .padding(.horizontal)
                     .padding(.top, 18)
@@ -1248,7 +1269,9 @@ struct DetailView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(item: $playItem) { p in
-            PlayerScreen(item: p)
+            PlayerScreen(item: p,
+                         precache: (precache.targetId == p.Id
+                                    && precache.coordinator.playerLayer != nil) ? precache : nil)
         }
         .sheet(item: $selectedPerson) { person in
             PersonView(person: person)
@@ -1264,6 +1287,7 @@ struct DetailView: View {
         // again if it changes, e.g. the resume episode resolves
         // after the episode list lands): see prewarmStream.
         .task(id: playTarget?.Id) {
+            precache.targetId = playTarget?.Id
             if let target = playTarget { client.prewarmStream(for: target) }
         }
         // Long-press actions on episode cards (mark watched / clear
@@ -1760,6 +1784,239 @@ struct DetailView: View {
         }
     }
 
+
+    // MARK: media info（磊哥 2026-12-02 选的建议 5：详情页加「媒体信息」，
+    // 折叠放置、默认收起；展开时才按需拉播放目标的 MediaSources——
+    // 电影详情本身已带，剧集的单集不在列表字段里、展开时补拉一次）
+
+    @ViewBuilder
+    private var mediaInfoBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { mediaInfoExpanded.toggle() }
+                if mediaInfoExpanded { Task { await loadMediaInfoIfNeeded() } }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("媒体信息")
+                        .font(.headline)
+                        .foregroundStyle(Color(UIColor.label))
+                    Image(systemName: mediaInfoExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(UIColor.secondaryLabel))
+                    Spacer()
+                    if isSeries, let t = playTarget {
+                        Text(mediaTargetLabel(t))
+                            .font(.caption)
+                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if mediaInfoExpanded {
+                mediaInfoContent
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func mediaTargetLabel(_ t: EmbyItem) -> String {
+        if let s = t.ParentIndexNumber, let e = t.IndexNumber {
+            return "第\(s)季第\(e)集"
+        }
+        return ""
+    }
+
+    private var mediaInfoSources: [EmbyMediaSource]? {
+        if let s = mediaInfoItem?.MediaSources, !s.isEmpty { return s }
+        if let s = playTarget?.MediaSources, !s.isEmpty { return s }
+        return nil
+    }
+
+    private func loadMediaInfoIfNeeded() async {
+        if mediaInfoSources != nil { return }
+        guard let target = playTarget, !mediaInfoLoading else { return }
+        mediaInfoLoading = true
+        defer { mediaInfoLoading = false }
+        if let full = try? await client.fetchItemDetail(id: target.Id) {
+            mediaInfoItem = full
+        }
+    }
+
+    @ViewBuilder
+    private var mediaInfoContent: some View {
+        if let sources = mediaInfoSources {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(sources.enumerated()), id: \.offset) { idx, ms in
+                    if idx > 0 { Divider() }
+                    mediaSourceView(ms, index: idx, total: sources.count)
+                }
+            }
+        } else if mediaInfoLoading {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("加载中…")
+                    .font(.footnote)
+                    .foregroundStyle(Color(UIColor.secondaryLabel))
+            }
+        } else {
+            Text("暂无媒体信息")
+                .font(.footnote)
+                .foregroundStyle(Color(UIColor.secondaryLabel))
+        }
+    }
+
+    @ViewBuilder
+    private func mediaSourceView(_ ms: EmbyMediaSource, index: Int, total: Int) -> some View {
+        let streams = ms.MediaStreams ?? []
+        let video = streams.first { $0.type == "Video" }
+        let audios = streams.filter { $0.type == "Audio" }
+        let subs = streams.filter { $0.type == "Subtitle" }
+        VStack(alignment: .leading, spacing: 6) {
+            if total > 1 {
+                Text(ms.Name ?? "版本 \(index + 1)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(1)
+            }
+            if let v = video {
+                infoRow("画质", videoSummary(v))
+                if let range = rangeSummary(v) {
+                    infoRow("动态范围", range)
+                }
+            }
+            var fileParts: [String] = []
+            if let c = ms.Container, !c.isEmpty { fileParts.append(c.uppercased()) }
+            if let b = ms.Bitrate, b > 0 {
+                fileParts.append(String(format: "%.1f Mbps", Double(b) / 1_000_000))
+            }
+            if let sz = ms.Size, sz > 0 {
+                fileParts.append(ByteCountFormatter.string(fromByteCount: sz, countStyle: .file))
+            }
+            if !fileParts.isEmpty {
+                infoRow("文件", fileParts.joined(separator: " · "))
+            }
+            if !audios.isEmpty {
+                infoRow("音轨", audios.map { audioSummary($0) }.joined(separator: "；"))
+            }
+            if !subs.isEmpty {
+                infoRow("字幕", subs.map { subSummary($0) }.joined(separator: "；"))
+            }
+        }
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label)
+                .font(.footnote)
+                .foregroundStyle(Color(UIColor.secondaryLabel))
+                .frame(width: 56, alignment: .leading)
+            Text(value)
+                .font(.footnote)
+                .foregroundStyle(Color(UIColor.label).opacity(0.92))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func videoSummary(_ v: EmbyMediaStream) -> String {
+        var parts: [String] = []
+        if let w = v.Width, let h = v.Height, w > 0, h > 0 {
+            var res = "\(w)×\(h)"
+            if h >= 2000 || w >= 3800 { res += " · 4K" }
+            else if h >= 1400 { res += " · 1440p" }
+            else if h >= 1000 { res += " · 1080p" }
+            else if h >= 700 { res += " · 720p" }
+            else { res += " · SD" }
+            parts.append(res)
+        }
+        if let c = v.Codec, !c.isEmpty { parts.append(codecDisplay(c)) }
+        if let fps = v.AverageFrameRate ?? v.RealFrameRate, fps > 0 {
+            parts.append(String(format: "%g fps", fps))
+        }
+        if let d = v.BitDepth, d > 0 { parts.append("\(d) bit") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func rangeSummary(_ v: EmbyMediaStream) -> String? {
+        let t = (v.VideoRangeType ?? "").lowercased()
+        switch t {
+        case "dolbyvision": return "杜比视界"
+        case "hdr10plus": return "HDR10+"
+        case "hdr10": return "HDR10"
+        case "hlg": return "HLG"
+        case "sdr": return "SDR"
+        default: break
+        }
+        let r = (v.VideoRange ?? "").lowercased()
+        if r.contains("dolby") || r.contains("dovi") { return "杜比视界" }
+        if r.contains("hdr") { return "HDR" }
+        if r.contains("sdr") { return "SDR" }
+        return nil
+    }
+
+    private func audioSummary(_ a: EmbyMediaStream) -> String {
+        var parts: [String] = [langName(a.Language)]
+        if let c = a.Codec, !c.isEmpty { parts.append(codecDisplay(c)) }
+        if let ch = a.Channels, ch > 0 {
+            switch ch {
+            case 8: parts.append("7.1")
+            case 6: parts.append("5.1")
+            case 2: parts.append("2.0")
+            case 1: parts.append("1.0")
+            default: parts.append("\(ch) 声道")
+            }
+        }
+        if a.IsDefault == true { parts.append("默认") }
+        return parts.joined(separator: " ")
+    }
+
+    private func subSummary(_ s: EmbyMediaStream) -> String {
+        var parts: [String] = [langName(s.Language)]
+        parts.append(s.IsExternal == true ? "外挂" : "内嵌")
+        if s.IsForced == true { parts.append("强制") }
+        if s.IsDefault == true { parts.append("默认") }
+        return parts.joined(separator: " ")
+    }
+
+    private func codecDisplay(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "hevc": return "HEVC"
+        case "h264": return "H.264"
+        case "av1": return "AV1"
+        case "truehd": return "TrueHD"
+        case "dts": return "DTS"
+        case "eac3": return "Dolby Digital+"
+        case "ac3": return "Dolby Digital"
+        case "flac": return "FLAC"
+        case "aac": return "AAC"
+        case "opus": return "Opus"
+        default: return raw.uppercased()
+        }
+    }
+
+    private func langName(_ code: String?) -> String {
+        guard let raw = code?.lowercased(), !raw.isEmpty else { return "未知" }
+        switch raw {
+        case "chi", "zho", "zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "chs", "cht": return "中文"
+        case "eng": return "英语"
+        case "jpn": return "日语"
+        case "kor": return "韩语"
+        case "fra", "fre": return "法语"
+        case "deu", "ger": return "德语"
+        case "spa": return "西班牙语"
+        case "rus": return "俄语"
+        case "ara": return "阿拉伯语"
+        case "tha": return "泰语"
+        case "vie": return "越南语"
+        case "ind": return "印尼语"
+        case "msa", "may": return "马来语"
+        case "ita": return "意大利语"
+        case "por": return "葡萄牙语"
+        case "hin": return "印地语"
+        default: return raw
+        }
+    }
+
     // MARK: episodes (series only)
 
     private var seasonNumbers: [Int] {
@@ -1832,6 +2089,23 @@ struct DetailView: View {
         }
     }
 
+    private func precacheOptions(for target: EmbyItem) -> MPVOptions {
+        let o = MPVOptions()
+        o.startPlayTime = Double(target.resumeTicks) / 10_000_000
+        o.precache = true
+        return o
+    }
+
+    private func resolveLogo(for base: EmbyItem) async -> URL? {
+        if let l = client.logoURL(base) { return l }
+        return await TMDBClient.shared.fetchLogoURL(for: base)
+    }
+
+    private func fetchEpisodesIfSeries(_ base: EmbyItem) async -> [EmbyItem] {
+        guard base.type == "Series" else { return [] }
+        return (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
+    }
+
     private func load() async {
         // 同一条目已加载成功过：直接返回，不重置、不重拉（切 tab 回来无感）
         if loadedForId == item.Id { return }
@@ -1859,28 +2133,37 @@ struct DetailView: View {
         if detail == nil, let d = try? await client.fetchItemDetail(id: base.Id) {
             detail = d
         }
-        // Cast never comes from the Emby server (it returns no People data
-        // at all); the app looks the credits up on TMDB itself.
-        people = await TMDBClient.shared.fetchPeople(for: base)
-        logoURL = client.logoURL(base)
-        if logoURL == nil {
-            logoURL = await TMDBClient.shared.fetchLogoURL(for: base)
-        }
         isFavorite = current.UserData?.IsFavorite ?? false
         isPlayed = current.UserData?.Played ?? false
-        localTrailers = (try? await client.fetchLocalTrailers(itemId: base.Id)) ?? []
-        tmdbTrailers = await TMDBClient.shared.fetchTrailers(for: base)
-        stills = await TMDBClient.shared.fetchStills(for: base)
-        if base.type == "Series" {
-            episodes = (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
-            if selectedSeason == nil {
-                if let r = resumeEpisode, let s = r.ParentIndexNumber {
-                    selectedSeason = s
-                } else {
-                    selectedSeason = seasonNumbers.first
-                }
+        // Everything below is independent, so it all fires at once
+        // (his ask 2026-12-02: detail page loads slowly). The old
+        // code awaited strictly in sequence — people, logo,
+        // trailers, stills, and the EPISODE LIST LAST — so the
+        // play button and episodes waited behind four TMDB round
+        // trips. Now the episodes are awaited first and land after
+        // one server round trip; the TMDB extras fill in as they
+        // arrive.
+        async let peopleF = TMDBClient.shared.fetchPeople(for: base)
+        async let logoF = resolveLogo(for: base)
+        async let localTrailersF = client.fetchLocalTrailers(itemId: base.Id)
+        async let tmdbTrailersF = TMDBClient.shared.fetchTrailers(for: base)
+        async let stillsF = TMDBClient.shared.fetchStills(for: base)
+        async let episodesF = fetchEpisodesIfSeries(base)
+        episodes = await episodesF
+        if base.type == "Series", selectedSeason == nil {
+            if let r = resumeEpisode, let s = r.ParentIndexNumber {
+                selectedSeason = s
+            } else {
+                selectedSeason = seasonNumbers.first
             }
         }
+        // Cast never comes from the Emby server (it returns no People data
+        // at all); the app looks the credits up on TMDB itself.
+        people = await peopleF
+        logoURL = await logoF
+        localTrailers = (try? await localTrailersF) ?? []
+        tmdbTrailers = await tmdbTrailersF
+        stills = await stillsF
         // 核心数据到手才标记已加载；拉不到（断网等）不标记，
         // 下次进来还会重试
         if detail != nil { loadedForId = item.Id }
@@ -2830,7 +3113,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.72")
+                        Text("版本 2.73")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
