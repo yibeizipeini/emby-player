@@ -1183,6 +1183,34 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     let item: EmbyItem
+    /// Non-nil when the page was entered from a TMDB search hit
+    /// or recommendation (his merge, 2026-12-02: ONE detail page
+    /// with a resource check — has a library resource → the full
+    /// page with Play; none → the same page fed by TMDB data,
+    /// play capsule reading 「未加载到相关资源」). The check is
+    /// resolveTMDBMatch(): a hit swaps in the real item page
+    /// (this same view via ItemDestination); no hit keeps this
+    /// instance in no-resource mode (tmdbMode).
+    let tmdbWork: TMDBWork?
+    @State private var tmdbHit: EmbyItem?
+    @State private var tmdbResolved = false
+    @State private var tmdbMeta = TMDBWorkMeta()
+    @State private var tmdbSeasons: [TMDBSeason] = []
+    @State private var tmdbEpisodes: [TMDBEpisode] = []
+    @State private var tmdbSeasonSelected = 1
+
+    init(item: EmbyItem) {
+        self.item = item
+        self.tmdbWork = nil
+    }
+
+    init(tmdbWork: TMDBWork) {
+        self.tmdbWork = tmdbWork
+        self.item = EmbyItem.tmdbPlaceholder(tmdbWork)
+    }
+
+    private var tmdbMode: Bool { tmdbWork != nil && tmdbHit == nil }
+
     @State private var detail: EmbyItem?
     @State private var rootItem: EmbyItem?
     @State private var episodes: [EmbyItem] = []
@@ -1224,6 +1252,23 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
+            if let hit = tmdbHit {
+                ItemDestination(item: hit)
+            } else {
+                detailBody
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            if tmdbWork != nil {
+                await resolveTMDBMatch()
+                await loadTMDBExtras()
+            }
+        }
+    }
+
+    private var detailBody: some View {
+        ZStack {
             detailGradientBackground
             // Hidden precache player: 2x2 and effectively invisible,
             // but in the hierarchy so its mpv instance runs and
@@ -1249,7 +1294,9 @@ struct DetailView: View {
                         trailersBlock
                         stillsBlock
                         castBlock
-                        mediaInfoBlock
+                        if tmdbWork == nil {
+                            mediaInfoBlock
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.top, 18)
@@ -1260,14 +1307,20 @@ struct DetailView: View {
             .ignoresSafeArea(edges: .top)
             .noOverscroll()
             .overlay(alignment: .topLeading) {
+                // He picked the TOP button of the double-button
+                // screenshot (2026-12-02 22:10: 「用上面那个按钮」):
+                // the big frosted-glass circle, not the small dark
+                // one this page mirrored from DetailView. Recreated
+                // as the page's own button (the nav bar stays
+                // hidden, so no system button competes with it).
                 Button {
                     dismiss()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.35), in: Circle())
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundColor(Color(UIColor.label))
+                        .frame(width: 56, height: 56)
+                        .glassEffect(.regular.tint(Color(UIColor.systemBackground).opacity(0.55)), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 16)
@@ -1353,7 +1406,23 @@ struct DetailView: View {
                 // 有一道硬边、不美观）：图+压暗层一组套渐隐遮罩，下方约
                 // 三成高度逐渐透明、露出底下的纯色背景，看起来融为一体
                 ZStack {
-                    BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+                    if let w = tmdbWork {
+                        Group {
+                            if let url = w.backdropURL {
+                                CachedAsyncImage(url: url) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(UIColor.label).opacity(0.08)
+                                }
+                            } else {
+                                Color(UIColor.label).opacity(0.08)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    } else {
+                        BackdropImageView(item: current, placeholder: Color(UIColor.label).opacity(0.08))
+                    }
                     LinearGradient(colors: [.clear, .black.opacity(0.45)],
                                    startPoint: .center, endPoint: .bottom)
                 }
@@ -1365,7 +1434,7 @@ struct DetailView: View {
                 )
                 // Logo 位置：最初抬到 64 避开渐隐区，他 2026-11-30 说再
                 // 下调一点，改 40（下半截会轻微压到渐隐上沿）
-                TitleLogoView(logoURL: logoURL, title: current.Name, height: 50, centered: true)
+                TitleLogoView(logoURL: logoURL, title: tmdbWork?.title ?? current.Name, height: 50, centered: true)
                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 40)
@@ -1394,10 +1463,18 @@ struct DetailView: View {
     }
 
     private var genreLine: String {
-        (current.Genres ?? []).prefix(3).map(genreZH).joined(separator: "/")
+        if tmdbWork != nil {
+            return tmdbMeta.genres.prefix(3).joined(separator: "/")
+        }
+        return (current.Genres ?? []).prefix(3).map(genreZH).joined(separator: "/")
     }
 
     private var restLine: String {
+        if tmdbWork != nil {
+            return [tmdbMeta.dateText, tmdbMeta.country, tmdbMeta.runtimeText]
+                .compactMap { $0 }
+                .joined(separator: " · ")
+        }
         var parts: [String] = []
         if let d = premiereText { parts.append(d) }
         if let c = countryText { parts.append(c) }
@@ -1625,7 +1702,9 @@ struct DetailView: View {
 
     @ViewBuilder
     private var playBlock: some View {
-        if let target = playTarget {
+        if tmdbWork != nil {
+            tmdbPlayBlock
+        } else if let target = playTarget {
             HStack(spacing: 10) {
                 Button {
                     playItem = target
@@ -1649,6 +1728,46 @@ struct DetailView: View {
                 .padding(.vertical, 3)
                 .glassEffect(.regular, in: Capsule())
             }
+        }
+    }
+
+    /// The resource check's negative arm (his wording, verbatim):
+    /// same capsule shape as the live play block, but inert, with
+    /// the favourite/played group greyed out. While the library
+    /// match is still resolving it shows a spinner instead.
+    private var tmdbPlayBlock: some View {
+        HStack(spacing: 10) {
+            Group {
+                if !tmdbResolved {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("加载中")
+                            .font(.system(size: 16, weight: .bold))
+                    }
+                } else {
+                    Label("未加载到相关资源", systemImage: "play.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .foregroundColor(Color(UIColor.label))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .glassEffect(.regular, in: Capsule())
+            .contentShape(Capsule())
+            HStack(spacing: 2) {
+                Image(systemName: "heart")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 38, height: 38)
+            }
+            .foregroundColor(Color(UIColor.label).opacity(0.4))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .glassEffect(.regular, in: Capsule())
         }
     }
 
@@ -2131,8 +2250,96 @@ struct DetailView: View {
     }
 
     @ViewBuilder
+    /// No-resource mode's episode strip: TMDB seasons/episodes in
+    /// the same layout as the server episode strip below.
+    @ViewBuilder
+    private var tmdbEpisodesBlock: some View {
+        if !tmdbSeasons.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("剧集")
+                    .font(.headline)
+                    .foregroundStyle(Color(UIColor.label))
+                if tmdbSeasons.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(tmdbSeasons) { s in
+                                Button {
+                                    tmdbSeasonSelected = s.number
+                                    Task { await loadTMDBEpisodes() }
+                                } label: {
+                                    Text("第\(s.number)季")
+                                        .font(.subheadline).bold()
+                                        .foregroundStyle(tmdbSeasonSelected == s.number ? Color(UIColor.systemBackground) : Color(UIColor.label))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(tmdbSeasonSelected == s.number ? Color(UIColor.label) : Color(UIColor.label).opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(tmdbEpisodes) { ep in
+                            tmdbEpisodeCard(ep)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func tmdbEpisodeCard(_ ep: TMDBEpisode) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if let url = ep.stillURL {
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(UIColor.label).opacity(0.12)
+                    }
+                } else {
+                    Color(UIColor.label).opacity(0.12)
+                        .overlay(Image(systemName: "play.rectangle")
+                            .foregroundColor(Color(UIColor.label).opacity(0.6)))
+                }
+            }
+            .frame(width: 200, height: 112)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .bottomTrailing) {
+                if let r = ep.runtime, r > 0 {
+                    Text(r >= 60 ? "\(r / 60)小时\(r % 60)分" : "\(r)分钟")
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(5)
+                }
+            }
+            Text("\(ep.number). \(ep.name ?? "")")
+                .font(.subheadline)
+                .foregroundStyle(Color(UIColor.label))
+                .lineLimit(1)
+                .frame(width: 200, alignment: .leading)
+            if let ov = ep.overview, !ov.isEmpty {
+                Text(ov)
+                    .font(.caption)
+                    .foregroundStyle(Color(UIColor.label).opacity(0.65))
+                    .lineLimit(2)
+                    .frame(width: 200, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var episodesBlock: some View {
-        if !episodes.isEmpty {
+        if tmdbWork != nil {
+            tmdbEpisodesBlock
+        } else if !episodes.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("剧集")
                     .font(.headline)
@@ -2189,7 +2396,10 @@ struct DetailView: View {
         item.type == "Episode" ? item : nil
     }
 
-    private var precacheTarget: EmbyItem? { playTarget ?? earlyTarget }
+    private var precacheTarget: EmbyItem? {
+        // No-resource mode has nothing playable to precache.
+        tmdbWork == nil ? (playTarget ?? earlyTarget) : nil
+    }
 
     /// Back on this page after a play session: if the precache
     /// was adopted, its layer is gone and the old setup never
@@ -2249,7 +2459,68 @@ struct DetailView: View {
         return (try? await client.fetchEpisodes(seriesId: base.Id)) ?? []
     }
 
+    // MARK: TMDB entry — the resource check, plus the TMDB-data
+    // loading that feeds no-resource mode (merged in from the old
+    // separate TMDBDetailView, 2026-12-02).
+
+    /// The resource check: search the library for this TMDB work.
+    /// A hit swaps the page over to the real item (same view, full
+    /// mode); no hit keeps this instance in no-resource mode.
+    private func resolveTMDBMatch() async {
+        guard let work = tmdbWork else { return }
+        let names = [work.title, work.originalTitle].compactMap { $0 }.filter { !$0.isEmpty }
+        var candidates: [EmbyItem] = []
+        for name in names {
+            if let items = try? await client.fetchItems(parentId: "", types: "Movie,Series", recursive: true, search: name) {
+                candidates.append(contentsOf: items)
+            }
+        }
+        let year = work.year
+        func nameMatches(_ item: EmbyItem) -> Bool {
+            names.contains(item.Name) || names.contains(where: { item.Name.contains($0) || $0.contains(item.Name) })
+        }
+        let exact = candidates.first { item in
+            names.contains(item.Name) && (year == nil || item.ProductionYear == nil || item.ProductionYear == year)
+        }
+        let named = candidates.first { names.contains($0.Name) }
+        let fuzzy = candidates.first { item in
+            nameMatches(item) && (year == nil || item.ProductionYear == nil || item.ProductionYear == year)
+        }
+        tmdbHit = exact ?? named ?? fuzzy
+        tmdbResolved = true
+    }
+
+    private func loadTMDBExtras() async {
+        guard let work = tmdbWork else { return }
+        let tmdb = TMDBClient.shared
+        async let c = tmdb.fetchCredits(mediaType: work.mediaType, tmdbId: work.tmdbId)
+        async let s = tmdb.fetchStills(mediaType: work.mediaType, tmdbId: work.tmdbId)
+        async let t = tmdb.fetchTrailersById(mediaType: work.mediaType, tmdbId: work.tmdbId)
+        async let l = tmdb.fetchLogoById(mediaType: work.mediaType, tmdbId: work.tmdbId)
+        async let m = tmdb.fetchWorkMeta(mediaType: work.mediaType, tmdbId: work.tmdbId)
+        people = await c
+        stills = await s
+        tmdbTrailers = await t
+        logoURL = await l
+        tmdbMeta = await m
+        if work.mediaType == "tv" {
+            tmdbSeasons = await tmdb.fetchSeasons(tmdbId: work.tmdbId)
+            if let first = tmdbSeasons.first {
+                tmdbSeasonSelected = first.number
+                await loadTMDBEpisodes()
+            }
+        }
+    }
+
+    private func loadTMDBEpisodes() async {
+        guard let work = tmdbWork else { return }
+        tmdbEpisodes = await TMDBClient.shared.fetchEpisodes(tmdbId: work.tmdbId, season: tmdbSeasonSelected)
+    }
+
     private func load() async {
+        // TMDB no-resource mode: there is no server item to load;
+        // resolveTMDBMatch/loadTMDBExtras feed the page instead.
+        if tmdbWork != nil { return }
         // 同一条目已加载成功过：直接返回，不重置、不重拉（切 tab 回来无感）
         if loadedForId == item.Id { return }
         // Reset first: this view must never render a previous title's data.
@@ -2918,475 +3189,6 @@ struct SearchView: View {
 /// 服务器没资源的就播放那不一样，其他跟有资源的一模一样): the
 /// play capsule reads 「未加载到相关资源」 and does nothing,
 /// and the favourite / played icons sit inert beside it.
-struct TMDBDetailView: View {
-    @EnvironmentObject var client: EmbyClient
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    let work: TMDBWork
-
-    private enum Match {
-        case searching
-        case found(EmbyItem)
-        case notFound
-    }
-
-    @State private var match: Match = .searching
-    @State private var cast: [EmbyPerson] = []
-    @State private var stills: [URL] = []
-    @State private var trailers: [(name: String, url: String)] = []
-    @State private var logoURL: URL?
-    @State private var meta = TMDBWorkMeta()
-    @State private var seasons: [TMDBSeason] = []
-    @State private var episodes: [TMDBEpisode] = []
-    @State private var selectedSeason = 1
-    @State private var selectedPerson: EmbyPerson?
-    @State private var webTrailer: TrailerWebTarget?
-    @State private var stillViewer: StillViewerTarget?
-
-    var body: some View {
-        Group {
-            switch match {
-            case .found(let item):
-                ItemDestination(item: item)
-            case .searching, .notFound:
-                mirrorBody
-            }
-        }
-        // Must sit on the destination's root: buried inside the
-        // switch branch (on mirrorBody) it never reached the nav
-        // stack, so the iOS 26 glass system back button showed
-        // ALONGSIDE the page's own round back button (his
-        // screenshot, 2026-12-02 21:52: two chevrons stacked).
-        .toolbar(.hidden, for: .navigationBar)
-        .task {
-            await resolve()
-            await loadExtras()
-        }
-    }
-
-    private var mirrorBody: some View {
-        ZStack {
-            (colorScheme == .light ? Color.white : Color.black)
-                .ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    posterHeader
-                    VStack(alignment: .leading, spacing: 22) {
-                        playBlock
-                        overviewBlock
-                        if work.mediaType == "tv" {
-                            episodesBlock
-                        }
-                        trailersBlock
-                        stillsBlock
-                        castBlock
-                    }
-                    .padding(.horizontal)
-                    .padding(.top, 18)
-                    .padding(.bottom, 28)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .ignoresSafeArea(edges: .top)
-            .noOverscroll()
-            .overlay(alignment: .topLeading) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.35), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 16)
-                .padding(.top, 6)
-            }
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .sheet(item: $selectedPerson) { person in
-            PersonView(person: person)
-        }
-        .fullScreenCover(item: $webTrailer) { target in
-            TrailerPlayerView(target: target)
-        }
-        .fullScreenCover(item: $stillViewer) { target in
-            StillViewer(urls: target.urls, startIndex: target.index)
-        }
-    }
-
-    // MARK: header (mirrors DetailView.posterHeader)
-
-    private var posterHeader: some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .bottom) {
-                ZStack {
-                    Group {
-                        if let url = work.backdropURL {
-                            CachedAsyncImage(url: url) { img in
-                                img.resizable().scaledToFill()
-                            } placeholder: {
-                                Color(UIColor.label).opacity(0.08)
-                            }
-                        } else {
-                            Color(UIColor.label).opacity(0.08)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    LinearGradient(colors: [.clear, .black.opacity(0.45)],
-                                   startPoint: .center, endPoint: .bottom)
-                }
-                .mask(
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0.68),
-                        .init(color: .clear, location: 1.0)
-                    ], startPoint: .top, endPoint: .bottom)
-                )
-                TitleLogoView(logoURL: logoURL, title: work.title, height: 50, centered: true)
-                    .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 2)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 40)
-            }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            if !genreLine.isEmpty || !restLine.isEmpty {
-                VStack(spacing: 3) {
-                    if !genreLine.isEmpty {
-                        Text(genreLine)
-                            .font(.subheadline).bold()
-                            .foregroundColor(Color(UIColor.label))
-                            .multilineTextAlignment(.center)
-                    }
-                    if !restLine.isEmpty {
-                        Text(restLine)
-                            .font(.footnote)
-                            .foregroundColor(Color(UIColor.label).opacity(0.65))
-                            .multilineTextAlignment(.center)
-                    }
-                }
-            }
-        }
-    }
-
-    private var genreLine: String {
-        meta.genres.prefix(3).joined(separator: "/")
-    }
-
-    private var restLine: String {
-        [meta.dateText, meta.country, meta.runtimeText]
-            .compactMap { $0 }
-            .joined(separator: " · ")
-    }
-
-    // MARK: play block (the one difference: inert, his wording)
-
-    private var playBlock: some View {
-        HStack(spacing: 10) {
-            Group {
-                if case .searching = match {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("加载中")
-                            .font(.system(size: 16, weight: .bold))
-                    }
-                } else {
-                    Label("未加载到相关资源", systemImage: "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-            }
-            .foregroundColor(Color(UIColor.label))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
-            .glassEffect(.regular, in: Capsule())
-            .contentShape(Capsule())
-            HStack(spacing: 2) {
-                Image(systemName: "heart")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 38, height: 38)
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 38, height: 38)
-            }
-            .foregroundColor(Color(UIColor.label).opacity(0.4))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .glassEffect(.regular, in: Capsule())
-        }
-    }
-
-    // MARK: overview (mirrors DetailView.overviewBlock)
-
-    private var overviewBlock: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("简介")
-                .font(.headline)
-                .foregroundStyle(Color(UIColor.label))
-            if let ov = work.overview, !ov.isEmpty {
-                Text(ov)
-                    .font(.footnote)
-                    .foregroundStyle(Color(UIColor.label).opacity(0.92))
-                    .lineSpacing(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text("暂无简介")
-                    .font(.body)
-                    .foregroundColor(Color(UIColor.label).opacity(0.5))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // MARK: episodes (mirrors DetailView.episodesBlock layout)
-
-    @ViewBuilder
-    private var episodesBlock: some View {
-        if !seasons.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("剧集")
-                    .font(.headline)
-                    .foregroundStyle(Color(UIColor.label))
-                if seasons.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(seasons) { s in
-                                Button {
-                                    selectedSeason = s.number
-                                    Task { await loadEpisodes() }
-                                } label: {
-                                    Text("第\(s.number)季")
-                                        .font(.subheadline).bold()
-                                        .foregroundStyle(selectedSeason == s.number ? Color(UIColor.systemBackground) : Color(UIColor.label))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(selectedSeason == s.number ? Color(UIColor.label) : Color(UIColor.label).opacity(0.14))
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(episodes) { ep in
-                            episodeCard(ep)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func episodeCard(_ ep: TMDBEpisode) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Group {
-                if let url = ep.stillURL {
-                    CachedAsyncImage(url: url) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
-                        Color(UIColor.label).opacity(0.12)
-                    }
-                } else {
-                    Color(UIColor.label).opacity(0.12)
-                        .overlay(Image(systemName: "play.rectangle")
-                            .foregroundColor(Color(UIColor.label).opacity(0.6)))
-                }
-            }
-            .frame(width: 200, height: 112)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .bottomTrailing) {
-                if let r = ep.runtime, r > 0 {
-                    Text(r >= 60 ? "\(r / 60)小时\(r % 60)分" : "\(r)分钟")
-                        .font(.caption2).bold()
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.black.opacity(0.55))
-                        .clipShape(Capsule())
-                        .padding(5)
-                }
-            }
-            Text("\(ep.number). \(ep.name ?? "")")
-                .font(.subheadline)
-                .foregroundStyle(Color(UIColor.label))
-                .lineLimit(1)
-                .frame(width: 200, alignment: .leading)
-            if let ov = ep.overview, !ov.isEmpty {
-                Text(ov)
-                    .font(.caption)
-                    .foregroundStyle(Color(UIColor.label).opacity(0.65))
-                    .lineLimit(2)
-                    .frame(width: 200, alignment: .leading)
-            }
-        }
-    }
-
-    // MARK: trailers (mirrors DetailView.trailersBlock)
-
-    @ViewBuilder
-    private var trailersBlock: some View {
-        if !trailers.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("预告片")
-                    .font(.headline)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(Array(trailers.enumerated()), id: \.offset) { _, t in
-                            trailerCard(title: t.name, imageURL: youtubeVideoID(t.url).flatMap { URL(string: "https://img.youtube.com/vi/\($0)/hqdefault.jpg") }) {
-                                if let url = URL(string: t.url) {
-                                    webTrailer = TrailerWebTarget(url: url)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func trailerCard(title: String, imageURL: URL?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    if let imageURL {
-                        CachedAsyncImage(url: imageURL) { img in
-                            img.resizable().scaledToFill()
-                        } placeholder: {
-                            Color(UIColor.label).opacity(0.10)
-                        }
-                    } else {
-                        Color(UIColor.label).opacity(0.10)
-                    }
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 34))
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.45), radius: 6)
-                }
-                .frame(width: 200, height: 112)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                Text(title)
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.75))
-                    .lineLimit(1)
-                    .frame(width: 200, alignment: .leading)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: stills (mirrors DetailView.stillsBlock)
-
-    @ViewBuilder
-    private var stillsBlock: some View {
-        if !stills.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("剧照")
-                    .font(.headline)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(Array(stills.enumerated()), id: \.offset) { idx, u in
-                            Button {
-                                stillViewer = StillViewerTarget(urls: stills, index: idx)
-                            } label: {
-                                CachedAsyncImage(url: u) { img in
-                                    img.resizable().scaledToFill()
-                                } placeholder: {
-                                    Color(UIColor.label).opacity(0.10)
-                                }
-                                .frame(width: 240, height: 135)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: cast (mirrors DetailView.castBlock; tap opens the
-    // same person page as the library detail page)
-
-    @ViewBuilder
-    private var castBlock: some View {
-        if !cast.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("演职人员")
-                    .font(.headline)
-                    .foregroundStyle(Color(UIColor.label))
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(cast) { person in
-                            Button {
-                                selectedPerson = person
-                            } label: {
-                                PersonCell(person: person)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: data
-
-    private func resolve() async {
-        let names = [work.title, work.originalTitle].compactMap { $0 }.filter { !$0.isEmpty }
-        var candidates: [EmbyItem] = []
-        for name in names {
-            if let items = try? await client.fetchItems(parentId: "", types: "Movie,Series", recursive: true, search: name) {
-                candidates.append(contentsOf: items)
-            }
-        }
-        let year = work.year
-        func nameMatches(_ item: EmbyItem) -> Bool {
-            names.contains(item.Name) || names.contains(where: { item.Name.contains($0) || $0.contains(item.Name) })
-        }
-        let exact = candidates.first { item in
-            names.contains(item.Name) && (year == nil || item.ProductionYear == nil || item.ProductionYear == year)
-        }
-        let named = candidates.first { names.contains($0.Name) }
-        let fuzzy = candidates.first { item in
-            nameMatches(item) && (year == nil || item.ProductionYear == nil || item.ProductionYear == year)
-        }
-        if let hit = exact ?? named ?? fuzzy {
-            match = .found(hit)
-        } else {
-            match = .notFound
-        }
-    }
-
-    private func loadExtras() async {
-        let tmdb = TMDBClient.shared
-        async let c = tmdb.fetchCredits(mediaType: work.mediaType, tmdbId: work.tmdbId)
-        async let s = tmdb.fetchStills(mediaType: work.mediaType, tmdbId: work.tmdbId)
-        async let t = tmdb.fetchTrailersById(mediaType: work.mediaType, tmdbId: work.tmdbId)
-        async let l = tmdb.fetchLogoById(mediaType: work.mediaType, tmdbId: work.tmdbId)
-        async let m = tmdb.fetchWorkMeta(mediaType: work.mediaType, tmdbId: work.tmdbId)
-        cast = await c
-        stills = await s
-        trailers = await t
-        logoURL = await l
-        meta = await m
-        if work.mediaType == "tv" {
-            seasons = await tmdb.fetchSeasons(tmdbId: work.tmdbId)
-            if let first = seasons.first {
-                selectedSeason = first.number
-                await loadEpisodes()
-            }
-        }
-    }
-
-    private func loadEpisodes() async {
-        episodes = await TMDBClient.shared.fetchEpisodes(tmdbId: work.tmdbId, season: selectedSeason)
-    }
-}
-
 // MARK: - 资源库 (tab): Emby login info
 
 struct AccountView: View {
@@ -3703,7 +3505,7 @@ struct SettingsView: View {
     @State private var logFileURL: URL?
     @AppStorage("log_upload_token") private var logUploadToken = ""
     @AppStorage("tmdb_api_key") private var tmdbApiKey = ""
-    @State private var logUploadStatus = "" 
+    // (logUploadStatus state deleted with its row label, 2026-12-02)
     @State private var cacheSizeText: String = "计算中"
     @State private var toastText: String?
     @State private var secretEditor: SecretKind?
@@ -3773,17 +3575,16 @@ struct SettingsView: View {
                         secretRow(kind: .logToken)
                         Divider().padding(.leading, 56)
                         Button {
-                            logUploadStatus = "上传中…"
+                            // No status text on the row (he 2026-12-02:
+                            // 「右边提示删除了」); the result goes to
+                            // the top popup capsule instead (his
+                            // follow-up the same night: 「上传成功提示
+                            // 放到弹出胶囊里」), same toast as 清除/
+                            // 清空. Success and failure both toast.
                             let token = logUploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
                             Task {
                                 let ok = await LogUploader.upload(token: token)
-                                if ok {
-                                    let f = DateFormatter()
-                                    f.dateFormat = "HH:mm"
-                                    logUploadStatus = "已上传 " + f.string(from: Date())
-                                } else {
-                                    logUploadStatus = "上传失败"
-                                }
+                                showToast(ok ? "已上传" : "上传失败")
                             }
                         } label: {
                             HStack(spacing: 12) {
@@ -3791,11 +3592,6 @@ struct SettingsView: View {
                                 Text("上传日志")
                                     .foregroundStyle(Color(UIColor.label))
                                 Spacer()
-                                if !logUploadStatus.isEmpty {
-                                    Text(logUploadStatus)
-                                        .font(.footnote)
-                                        .foregroundStyle(Color(UIColor.secondaryLabel))
-                                }
                             }
                             .padding(14)
                         }
@@ -3823,7 +3619,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.83")
+                        Text("版本 2.84")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

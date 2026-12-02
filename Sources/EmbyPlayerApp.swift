@@ -77,7 +77,7 @@ struct MainTabView: View {
                         ItemDestination(item: item)
                     }
                     .navigationDestination(for: TMDBWork.self) { work in
-                        TMDBDetailView(work: work)
+                        DetailView(tmdbWork: work)
                     }
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }

@@ -767,24 +767,64 @@ final class EmbyClient: ObservableObject {
 
     // MARK: - Playback reporting
 
-    func reportPlaying(itemId: String) {
-        post(path: "/Sessions/Playing", json: ["ItemId": itemId])
+    func reportPlaying(itemId: String, sessionId: String?) {
+        var json: [String: Any] = ["ItemId": itemId]
+        if let sessionId { json["PlaySessionId"] = sessionId }
+        post(path: "/Sessions/Playing", json: json, label: "playing")
     }
 
-    func reportProgress(itemId: String, positionTicks: Int64, isPaused: Bool) {
-        post(path: "/Sessions/Playing/Progress",
-             json: ["ItemId": itemId, "PositionTicks": positionTicks, "IsPaused": isPaused, "CanSeek": true])
+    func reportProgress(itemId: String, positionTicks: Int64, isPaused: Bool, sessionId: String?) {
+        var json: [String: Any] = ["ItemId": itemId, "PositionTicks": positionTicks, "IsPaused": isPaused, "CanSeek": true]
+        if let sessionId { json["PlaySessionId"] = sessionId }
+        post(path: "/Sessions/Playing/Progress", json: json, label: "progress")
     }
 
-    func reportStopped(itemId: String, positionTicks: Int64) {
-        post(path: "/Sessions/Playing/Stopped",
-             json: ["ItemId": itemId, "PositionTicks": positionTicks])
+    func reportStopped(itemId: String, positionTicks: Int64, sessionId: String?) {
+        var json: [String: Any] = ["ItemId": itemId, "PositionTicks": positionTicks]
+        if let sessionId { json["PlaySessionId"] = sessionId }
+        post(path: "/Sessions/Playing/Stopped", json: json, label: "stopped")
     }
 
-    private func post(path: String, json: [String: Any]) {
+    /// Ask the server to open a playback session for an item and
+    /// return its PlaySessionId. Real Emby clients always report
+    /// against one; this app used to report bare, and on his
+    /// relay server the position never moved (2026-12-02 22:01).
+    func fetchPlaySessionId(itemId: String) async -> String? {
+        let body: [String: Any] = ["UserId": userId, "IsPlayback": true, "AutoOpenLiveStream": false]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        let req = makeRequest(path: "/Items/\(itemId)/PlaybackInfo", method: "POST", body: data)
+        do {
+            let (respData, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            let sid = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["PlaySessionId"] as? String
+            PLog.add(.player, "playSessionId http=\(code) got=\(sid != nil)")
+            return sid
+        } catch {
+            PLog.add(.player, "playSessionId failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Fire-and-forget POST that LOGS its HTTP status (it used to
+    /// swallow everything — a reporting endpoint could 404 for
+    /// months and nobody would know; his server did exactly that
+    /// to the user-data endpoint). "stopped" failures are errors:
+    /// that report is the one that persists the resume position.
+    private func post(path: String, json: [String: Any], label: String) {
         guard let body = try? JSONSerialization.data(withJSONObject: json) else { return }
         let req = makeRequest(path: path, method: "POST", body: body)
-        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        URLSession.shared.dataTask(with: req) { _, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if let err {
+                PLog.add(.player, "report \(label) netfail: \(err.localizedDescription)")
+            } else if !(200..<300).contains(code) {
+                if label == "stopped" {
+                    PLog.error(.player, "report \(label) http=\(code)")
+                } else {
+                    PLog.add(.player, "report \(label) http=\(code)")
+                }
+            }
+        }.resume()
     }
 }
 
@@ -1792,5 +1832,26 @@ actor SkipDBClient {
             return IntroDBClient.Segments(introStart: intro.0, introEnd: intro.1, creditsStart: credits)
         }
         return credits.map { IntroDBClient.Segments(introEnd: 0, creditsStart: $0) }
+    }
+}
+
+extension EmbyItem {
+    /// Placeholder item for a TMDB-only title (a search hit the
+    /// library doesn't have). DetailView's no-resource mode keys
+    /// off DetailView.tmdbWork; this item only carries the basic
+    /// text fields so the shared blocks (overview, header meta)
+    /// render unchanged. Built by decoding minimal JSON — the
+    /// struct's only non-optional fields are Id/Name/Type.
+    static func tmdbPlaceholder(_ work: TMDBWork) -> EmbyItem {
+        var dict: [String: Any] = [
+            "Id": "tmdb-\(work.mediaType)-\(work.tmdbId)",
+            "Name": work.title,
+            "Type": work.mediaType == "tv" ? "Series" : "Movie",
+        ]
+        if let ov = work.overview { dict["Overview"] = ov }
+        if let y = work.year { dict["ProductionYear"] = y }
+        if let d = work.date { dict["PremiereDate"] = d }
+        let data = try! JSONSerialization.data(withJSONObject: dict)
+        return try! JSONDecoder().decode(EmbyItem.self, from: data)
     }
 }

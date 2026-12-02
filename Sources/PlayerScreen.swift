@@ -12,6 +12,13 @@ final class PlaybackProgressBox {
     var total: Double = 0
     var buffered: Double = 0
     var stoppedReported = false
+    /// PlaySessionId from the item's PlaybackInfo, fetched when
+    /// playback starts; progress/stopped reports carry it so the
+    /// server can match the report to a real playback session
+    /// (bare ItemId-only reports are the prime suspect for his
+    /// "watched 10 minutes, Continue Watching didn't move" —
+    /// this relay server already 404s other standard writes).
+    var playSessionId: String?
 }
 
 /// In-app playback diagnostic log: no computer needed. Records taps,
@@ -2437,7 +2444,17 @@ struct PlayerScreen: View {
                 Task { await resolveUpNext() }
             }
         }
-        client.reportPlaying(itemId: currentItem.Id)
+        client.reportPlaying(itemId: currentItem.Id, sessionId: progress.box.playSessionId)
+        // Open a real playback session for the reports that
+        // follow (see PlaybackProgressBox.playSessionId).
+        progress.box.playSessionId = nil
+        let startedItemId = currentItem.Id
+        Task {
+            if let sid = await client.fetchPlaySessionId(itemId: startedItemId),
+               currentItem.Id == startedItemId {
+                progress.box.playSessionId = sid
+            }
+        }
         loadSkipSegments(for: currentItem)
     }
 
@@ -2511,7 +2528,8 @@ struct PlayerScreen: View {
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
-                              isPaused: !coordinator.state.isPlaying)
+                              isPaused: !coordinator.state.isPlaying,
+                              sessionId: progress.box.playSessionId)
     }
 
     private func reportStopped() {
@@ -2519,7 +2537,8 @@ struct PlayerScreen: View {
         guard !box.stoppedReported else { return }
         box.stoppedReported = true
         let ticks = Int64(max(0, box.seconds) * 10_000_000)
-        client.reportStopped(itemId: currentItem.Id, positionTicks: ticks)
+        client.reportStopped(itemId: currentItem.Id, positionTicks: ticks,
+                             sessionId: box.playSessionId)
     }
 }
 
