@@ -1839,11 +1839,19 @@ struct DetailView: View {
     }
 
     private func loadMediaInfoIfNeeded() async {
-        if mediaInfoSources != nil { return }
+        // Sources on hand but WITHOUT stream details are not
+        // enough: the section then renders only file names and
+        // sizes (his report 2026-12-02) — pull the full item,
+        // whose sources carry the stream tree.
+        if let s = mediaInfoSources,
+           s.contains(where: { !($0.MediaStreams ?? []).isEmpty }) { return }
         guard let target = playTarget, !mediaInfoLoading else { return }
         mediaInfoLoading = true
         defer { mediaInfoLoading = false }
-        if let full = try? await client.fetchItemDetail(id: target.Id) {
+        if let full = try? await client.fetchFullItemDetail(id: target.Id) {
+            mediaInfoItem = full
+        } else if mediaInfoItem == nil,
+                  let full = try? await client.fetchItemDetail(id: target.Id) {
             mediaInfoItem = full
         }
     }
@@ -3209,7 +3217,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.76")
+                        Text("版本 2.77")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

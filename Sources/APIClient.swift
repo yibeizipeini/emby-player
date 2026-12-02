@@ -514,6 +514,19 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(EmbyItem.self, from: data)
     }
 
+    /// Full item with no Fields narrowing: some servers return
+    /// MediaSources WITHOUT their MediaStreams on the Fields-
+    /// narrowed endpoints, which leaves the detail page's media
+    /// info with nothing but file names and sizes (his report
+    /// 2026-12-02 on 《镖人》). The un-narrowed endpoint returns
+    /// the complete source/stream tree.
+    func fetchFullItemDetail(id: String) async throws -> EmbyItem {
+        let path = "/Users/\(userId)/Items/\(id)?EnableUserData=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(EmbyItem.self, from: data)
+    }
+
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
@@ -596,6 +609,23 @@ final class EmbyClient: ObservableObject {
     /// 选择 UI，默认播画质最高的版本）：按视频流分辨率排序，
     /// 分辨率相同看码率、再看文件大小。单版本/无元数据返回第一个
     /// 或 nil，行为与原来一致
+    /// Dolby Vision detection for one source: server stream
+    /// metadata first (VideoRange/Type saying Dolby Vision),
+    /// then the source name — shared servers often carry the
+    /// only DV marker in the file name ("...4k DoVi HDR10...").
+    func isDolbyVision(_ ms: EmbyMediaSource) -> Bool {
+        if let v = ms.MediaStreams?.first(where: { $0.type == "Video" }) {
+            let rt = (v.VideoRangeType ?? "").lowercased()
+            let r = (v.VideoRange ?? "").lowercased()
+            if rt.contains("dolby") || rt.contains("dovi")
+                || r.contains("dolby") || r.contains("dovi") {
+                return true
+            }
+        }
+        let n = (ms.Name ?? "").lowercased()
+        return n.contains("dovi") || n.contains("dolby vision") || n.contains("杜比视界")
+    }
+
     func bestMediaSource(for item: EmbyItem) -> EmbyMediaSource? {
         guard let sources = item.MediaSources, !sources.isEmpty else { return nil }
         if sources.count == 1 { return sources.first }
@@ -604,7 +634,13 @@ final class EmbyClient: ObservableObject {
                 .max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
             return ((v?.Width ?? 0) * (v?.Height ?? 0), ms.Bitrate ?? v?.BitRate ?? 0, ms.Size ?? 0)
         }
-        return sources.max { score($0) < score($1) }
+        // mpv cannot render Dolby Vision at all (black picture,
+        // audio fine — his 《镖人》 4K DoVi file, 2026-12-02), so
+        // the auto-pick takes the best NON-DV source whenever one
+        // exists; an all-DV item still plays its only option.
+        let nonDV = sources.filter { !isDolbyVision($0) }
+        let pool = nonDV.isEmpty ? sources : nonDV
+        return pool.max { score($0) < score($1) }
     }
 
     func directStreamURL(_ item: EmbyItem) -> URL {
