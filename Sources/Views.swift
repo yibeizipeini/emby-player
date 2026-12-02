@@ -1249,15 +1249,18 @@ struct DetailView: View {
     @State private var didJumpToResume = false
     @State private var selectedPerson: EmbyPerson?
     @State private var playItem: EmbyItem?
-    // Detail-page precache (his ask 2026-12-02): a hidden player
-    // instance buffers the play target while he reads the page;
-    // tapping play hands this box to PlayerScreen, which adopts
-    // the instance instead of loading cold. The old 64KB prewarm
-    // still runs alongside as a cheap first touch.
+    // Detail-page PROBE instance (was the playback precache
+    // until 2026-12-03 01:36): a hidden player instance loads
+    // the play target while he reads the page, but since his
+    // option-1 decision it is NEVER adopted for playback —
+    // adoption kept poisoning the video geometry. Its only job
+    // now is feeding the media-info probe (real track data the
+    // server APIs never return). Playback always cold-starts a
+    // fresh instance; the 64KB prewarm still runs alongside.
     @State private var precache = PrecacheBox()
-    // Bumped when a consumed precache is re-armed: the hidden
-    // player view is keyed on it, so a bump rebuilds the view
-    // (and its mpv instance) around the fresh box.
+    // Keys the hidden probe view; kept constant now that the
+    // box is never consumed (target changes flow through the
+    // coordinator's own URL handling).
     @State private var precacheGen = 0
     @State private var mediaInfoExpanded = false
     @State private var mediaInfoItem: EmbyItem? = nil
@@ -1311,17 +1314,14 @@ struct DetailView: View {
     private var detailBody: some View {
         ZStack {
             detailGradientBackground
-            // Hidden precache player: FULL-SIZE but effectively
+            // Hidden probe player: FULL-SIZE but effectively
             // invisible (opacity 0.01, under the scroll view,
-            // hit-testing off) so its mpv instance runs, buffers
-            // the play target (capped, paused, silent) AND builds
-            // its video output against a real full-screen layer
-            // from the start. The old 2x2 frame left the video
-            // output configured for a 2pt surface; after adoption
-            // that mismatch presented black/garbled frames
-            // probabilistically (his reports 2026-12-02 22:22 and
-            // 2026-12-03 00:10), and a reload race-patch on top
-            // was not reliable. Full-size removes the mismatch.
+            // hit-testing off); its mpv instance loads the play
+            // target (capped, paused, silent) purely so the
+            // media-info section can read real track data from
+            // it. It is never adopted for playback anymore
+            // (2026-12-03 01:36) — its geometry quirks are
+            // irrelevant to probing.
             if let target = precacheTarget {
                 MPVPlayerView(coordinator: precache.coordinator,
                               url: client.directStreamURL(target),
@@ -1357,12 +1357,15 @@ struct DetailView: View {
             .noOverscroll()
         }
         .fullScreenCover(item: $playItem, onDismiss: {
-            rearmPrecacheIfNeeded()
             Task { await refreshAfterPlayback() }
         }) { p in
-            PlayerScreen(item: p,
-                         precache: (precache.targetId == p.Id
-                                    && precache.coordinator.playerLayer != nil) ? precache : nil)
+            // Playback ALWAYS starts a fresh player instance
+            // (his pick 2026-12-03 01:36, option 1): adopting
+            // the detail page's hidden instance kept poisoning
+            // the video geometry (black / garbled / portrait
+            // strip across v2.85-v2.88). The hidden instance
+            // survives only as the media-info probe.
+            PlayerScreen(item: p)
         }
         .sheet(item: $selectedPerson) { person in
             PersonView(person: person)
@@ -2417,47 +2420,6 @@ struct DetailView: View {
     private var precacheTarget: EmbyItem? {
         // No-resource mode has nothing playable to precache.
         tmdbWork == nil ? (playTarget ?? earlyTarget) : nil
-    }
-
-    /// Back on this page after a play session: if the precache
-    /// was adopted, its layer is gone and the old setup never
-    /// re-armed, so the next play started cold (12.2s in the
-    /// 2026-12-02 log). Refresh the resume data first (the start
-    /// point moved while he watched), then swap in a fresh box
-    /// and rebuild the hidden player so the next tap adopts too.
-    private func rearmPrecacheIfNeeded() {
-        guard precache.coordinator.playerLayer == nil,
-              precache.targetId != nil else { return }
-        // Re-arm IMMEDIATELY with the data already on hand (his
-        // 2026-12-02 report: leaving the player and coming back
-        // stutters). The old flow refreshed from the slow server
-        // first, so for seconds after exit no precache was loading
-        // at all and a quick re-entry started completely cold.
-        // The in-memory target is the same episode; its resume
-        // point is stale by what he just watched, but the entry
-        // seek corrects that — buffering starts now either way.
-        let armedId = precacheTarget?.Id
-        precache = PrecacheBox()
-        precache.targetId = armedId
-        precacheGen += 1
-        if let t = precacheTarget { client.prewarmStream(for: t) }
-        // Refresh quietly afterwards; re-arm a second time only
-        // if the target actually changed (finished the episode ->
-        // next one becomes the target). Never restart an instance
-        // that is already loading the right file.
-        Task {
-            if isSeries {
-                episodes = await fetchEpisodesIfSeries(current)
-            } else if let d = try? await client.fetchItemDetail(id: current.Id) {
-                detail = d
-            }
-            if precacheTarget?.Id != armedId {
-                precache = PrecacheBox()
-                precache.targetId = precacheTarget?.Id
-                precacheGen += 1
-                if let t = precacheTarget { client.prewarmStream(for: t) }
-            }
-        }
     }
 
     private func precacheOptions(for target: EmbyItem) -> MPVOptions {
@@ -3684,7 +3646,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.88")
+                        Text("版本 2.89")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

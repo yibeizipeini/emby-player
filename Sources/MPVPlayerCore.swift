@@ -486,11 +486,6 @@ public final class MPVPlayerViewController: UIViewController {
     // Set by the owning layer before the view loads when this
     // instance is a detail-page precache (see MPVOptions.precache).
     var precacheMode = false
-    // Adoption video kick state (see viewDidLayoutSubviews).
-    private var adoptedFromPrecache = false
-    private var adoptionReloadPending = false
-    private var lastVideoKickSize: CGSize = .zero
-    private var pendingVideoKick: DispatchWorkItem?
     private var didSetup = false
     private var shuttingDown = false
     private var wasPlayingBeforeBackground = false
@@ -525,45 +520,6 @@ public final class MPVPlayerViewController: UIViewController {
                 height: view.bounds.height * metalLayer.contentsScale)
             if metalLayer.drawableSize != target {
                 metalLayer.drawableSize = target
-            }
-        }
-        // Adoption repair: a precache instance built its video
-        // output against the detail page's hidden layer. After
-        // adoption the file decodes (audio plays, position
-        // advances, download runs) but frames present shrunk
-        // into the bottom-left corner — the VO/swapchain keeps
-        // the geometry of its first load. v2.85's immediate
-        // video-reload and v2.86's settled-size video-reload
-        // both fired at the CORRECT final size (874x402 in the
-        // 2026-12-03 01:09 log) and the picture was still wrong
-        // (his screenshot 01:06): video-reload does not re-init
-        // the VO at the new size. What provably DOES re-init at
-        // the current size is a fresh loadfile — every cold
-        // start and every next-episode transition renders right
-        // through one. So once the post-adoption size settles
-        // (0.35s stable), reload the same file ONCE at the live
-        // position; from then on this instance is an ordinary
-        // load and no further kicks happen. Cost: the demuxer
-        // cache is dropped, so playback re-buffers briefly —
-        // correctness over instant start.
-        if precacheMode, adoptedFromPrecache {
-            let b = view.bounds.size
-            if b.width > 100, b.height > 100, b != lastVideoKickSize {
-                pendingVideoKick?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, !self.shuttingDown,
-                          self.view.bounds.size == b else { return }
-                    self.lastVideoKickSize = b
-                    if self.adoptionReloadPending, let u = self.playUrl {
-                        self.adoptionReloadPending = false
-                        self.adoptedFromPrecache = false
-                        let pos = self.getDouble("time-pos")
-                        PLog.add(.player, "adoption reload (loadfile) at \(Int(b.width))x\(Int(b.height)) pos=\(Int(pos))s")
-                        self.loadFile(u, start: pos)
-                    }
-                }
-                pendingVideoKick = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
             }
         }
     }
@@ -800,16 +756,6 @@ public final class MPVPlayerViewController: UIViewController {
     func activateAudioSession() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-    }
-
-    /// Adoption counterpart of the precache setup: bring the audio
-    /// track and the audio session back for real playback.
-    func restoreAudioForAdoption() {
-        adoptedFromPrecache = true
-        adoptionReloadPending = true
-        lastVideoKickSize = .zero
-        setPropertyString("aid", "auto")
-        activateAudioSession()
     }
 
     // MARK: File loading / transport
@@ -1181,48 +1127,6 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         viewController.loadFile(url, start: options.startPlayTime)
     }
 
-    /// PlayerScreen taking over a detail-page precache instance:
-    /// the file is already loaded (usually fully buffered around
-    /// the start position), so restore audio, re-announce the
-    /// loaded file for PlayerScreen's readyToPlay path (its
-    /// handlers were attached after the real load events fired),
-    /// and unpause. No reload anywhere — the cache is the point.
-    @MainActor
-    public func adoptFromPrecache() {
-        guard options.precache else { return }
-        viewController.restoreAudioForAdoption()
-        // A precache whose load FAILED (his 2026-12-03 00:04
-        // Squid Game precache timed out, end-file -13) has
-        // nothing to adopt: "no reload" would leave the player
-        // sitting in the error state. Fresh-load the same URL
-        // instead — same engine, same resume point.
-        if failedFlag, let u = url {
-            // Fresh load, inlined: set(url:options:) is
-            // @MainActor-isolated and this method is not (build
-            // #139 error), so do its reload steps directly —
-            // same state reset, same loadFile with the resume
-            // point.
-            prefetchedURL = nil
-            fileLoaded = false
-            didAutoPickSubtitle = false
-            endedFlag = false
-            failedFlag = false
-            cachedTracks = []
-            coordinator?.subtitleModel.updateInfos([], selectedID: nil)
-            state = .preparing
-            recomputeState()
-            viewController.loadFile(u, start: options.startPlayTime)
-            play()
-            PLog.add(.player, "adopted precache had failed, fresh reload")
-            return
-        }
-        if fileLoaded {
-            engineDidLoadFile()
-        }
-        play()
-        PLog.add(.player, "adopted detail precache, no reload")
-    }
-
     public func play() {
         pauseFlag = false
         viewController.setPause(false)
@@ -1428,11 +1332,11 @@ public struct MPVPlayerView {
     }
 }
 
-/// Carries a detail page's precache coordinator into
-/// PlayerScreen: the same coordinator (and therefore the same
-/// mpv instance and demuxer cache) is reused, so what the detail
-/// page buffered is what plays. Owned by DetailView as @State;
-/// PlayerScreen's dismantle resets it like any coordinator.
+/// Holds a detail page's probe coordinator: the hidden
+/// instance loads the play target so DetailView's media-info
+/// section can read real track data from it. Since the
+/// 2026-12-03 option-1 decision it is NEVER handed to
+/// PlayerScreen — playback always uses a fresh instance.
 @MainActor
 public final class PrecacheBox {
     public let coordinator = MPVPlayerView.Coordinator()

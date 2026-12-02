@@ -227,11 +227,6 @@ struct PlayerScreen: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
     let item: EmbyItem
-    /// Detail-page precache hand-off (when the played item is the
-    /// one the detail page has been buffering): the screen runs on
-    /// the precache's coordinator so its mpv instance — and its
-    /// cache — becomes the player.
-    let precache: PrecacheBox?
 
     @StateObject private var coordinator: MPVPlayerView.Coordinator
     @StateObject private var progress = PlaybackProgressBoxWrapper()
@@ -337,10 +332,9 @@ struct PlayerScreen: View {
     @State private var lastBytesRead: Int64?
     @State private var speedSamples: [Int64] = []
 
-    init(item: EmbyItem, precache: PrecacheBox? = nil) {
+    init(item: EmbyItem) {
         self.item = item
-        self.precache = precache
-        _coordinator = StateObject(wrappedValue: precache?.coordinator ?? MPVPlayerView.Coordinator())
+        _coordinator = StateObject(wrappedValue: MPVPlayerView.Coordinator())
         _currentItem = State(initialValue: item)
         // Playback engine is mpv (MPVKit): every container and codec
         // (mkv, ass subtitles, ...) plays locally without transcoding.
@@ -601,15 +595,6 @@ struct PlayerScreen: View {
             startVolumeObservation()
             applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
-        }
-        .onAppear {
-            // Adopt the detail page's precache instance (if any):
-            // restore its audio and unpause — the file and its
-            // buffered opening are already in this very player.
-            if let precache,
-               precache.coordinator.playerLayer?.options.precache == true {
-                precache.coordinator.playerLayer?.adoptFromPrecache()
-            }
         }
         .onReceive(progressTimer) { _ in reportProgress() }
         .onReceive(statusTimer) { _ in refreshStatus() }
@@ -906,9 +891,9 @@ struct PlayerScreen: View {
                             closeMore()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1079,9 +1064,9 @@ struct PlayerScreen: View {
                             closeSubtitles()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1155,9 +1140,9 @@ struct PlayerScreen: View {
                             closeAudio()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1232,9 +1217,9 @@ struct PlayerScreen: View {
                             closeSubtitleSettings()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1639,9 +1624,9 @@ struct PlayerScreen: View {
                             closeEpisodePanel()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
