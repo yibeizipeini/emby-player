@@ -486,6 +486,9 @@ public final class MPVPlayerViewController: UIViewController {
     // Set by the owning layer before the view loads when this
     // instance is a detail-page precache (see MPVOptions.precache).
     var precacheMode = false
+    // Adoption video kick state (see viewDidLayoutSubviews).
+    private var adoptedFromPrecache = false
+    private var didAdoptionVideoKick = false
     private var didSetup = false
     private var shuttingDown = false
     private var wasPlayingBeforeBackground = false
@@ -514,6 +517,23 @@ public final class MPVPlayerViewController: UIViewController {
             metalLayer.drawableSize = CGSize(
                 width: view.bounds.width * metalLayer.contentsScale,
                 height: view.bounds.height * metalLayer.contentsScale)
+        }
+        // Adoption video kick: a precache instance built its video
+        // output against the detail page's 2x2 hidden layer. After
+        // adoption the file decodes (audio plays, position
+        // advances, download runs) but no frame ever presents —
+        // black screen (his Squid Game S1E1, 2026-12-02 22:22:
+        // adopted start black at 01:24; exiting and replaying —
+        // a cold start — showed the picture immediately). Once
+        // the adopted view first lays out at a real size, force
+        // the video output to reconfigure against the full-size
+        // layer. Position and demuxer cache survive a
+        // video-reload; the start stays instant.
+        if precacheMode, adoptedFromPrecache, !didAdoptionVideoKick,
+           view.bounds.width > 100, view.bounds.height > 100 {
+            didAdoptionVideoKick = true
+            PLog.add(.player, "adoption video kick (video-reload) at \(Int(view.bounds.width))x\(Int(view.bounds.height))")
+            command("video-reload")
         }
     }
 
@@ -715,6 +735,7 @@ public final class MPVPlayerViewController: UIViewController {
     /// Adoption counterpart of the precache setup: bring the audio
     /// track and the audio session back for real playback.
     func restoreAudioForAdoption() {
+        adoptedFromPrecache = true
         setPropertyString("aid", "auto")
         activateAudioSession()
     }

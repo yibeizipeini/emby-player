@@ -2249,7 +2249,6 @@ struct DetailView: View {
         proxy.scrollTo(target.Id, anchor: .leading)
     }
 
-    @ViewBuilder
     /// No-resource mode's episode strip: TMDB seasons/episodes in
     /// the same layout as the server episode strip below.
     @ViewBuilder
