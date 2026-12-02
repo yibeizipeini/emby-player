@@ -689,6 +689,21 @@ struct WideCard: View {
                         .padding(.leading, 8)
                         .padding(.bottom, 10)
                 }
+                // 集数徽章（他 2026-12-02 换的方案）：「第8/12集」
+                // 做成图左上角的小胶囊，和左下剩余时间同款样式；
+                // 文字版的第几集/共几集不再堆在卡下面
+                if fillsWidth, let badge = episodeBadgeText {
+                    Text(badge)
+                        .font(.caption2).bold()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, 8)
+                        .padding(.top, 8)
+                }
                 if fillsWidth, let onPlay {
                     Button {
                         onPlay(item)
@@ -727,12 +742,19 @@ struct WideCard: View {
                 .lineLimit(fillsWidth ? 2 : 1)
                 .frame(maxWidth: fillsWidth ? .infinity : 240,
                        alignment: .leading)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundColor(Color(UIColor.label).opacity(0.6))
-                .lineLimit(fillsWidth ? 2 : 1)
-                .frame(maxWidth: fillsWidth ? .infinity : 240,
-                       alignment: .leading)
+            if fillsWidth {
+                Text(gridSubtitle)
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.6))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.6))
+                    .lineLimit(1)
+                    .frame(maxWidth: 240, alignment: .leading)
+            }
         }
         .task(id: item.Id) {
             if item.type == "Episode" {
@@ -776,6 +798,47 @@ struct WideCard: View {
             parts.append(String(y))
         }
         return parts.joined(separator: " · ")
+    }
+
+    // 全部页副标题拆两行（他 2026-12-02 截图说太丑）：一行是
+    // 「第1季第8集 · 共12集」、一行是单集名，各自只占一行，
+    // 集名不再被挤到中间断行。行内小卡仍用上面的一行版。
+    private var metaText: String {
+        var parts: [String] = []
+        if item.type == "Episode" {
+            if let s = item.ParentIndexNumber, let e = item.IndexNumber {
+                parts.append("第\(s)季第\(e)集")
+            }
+            if let total = seasonTotal {
+                parts.append("共\(total)集")
+            }
+        } else if let y = item.ProductionYear {
+            parts.append(String(y))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var episodeNameText: String? {
+        guard item.type == "Episode", item.SeriesName != nil else { return nil }
+        return item.Name
+    }
+
+    // 全部页卡下只留一行：单集名（没有独立集名时退回信息行；
+    // 电影就是年份）。第几集/共几集改走图上的徽章，不再拼进
+    // 这行字里（拼长串换行、拆两行他都说丑，2026-12-02 定案）。
+    private var gridSubtitle: String {
+        if item.type == "Episode" {
+            return episodeNameText ?? metaText
+        }
+        return metaText
+    }
+
+    private var episodeBadgeText: String? {
+        guard item.type == "Episode", let e = item.IndexNumber else { return nil }
+        if let total = seasonTotal {
+            return "第\(e)/\(total)集"
+        }
+        return "第\(e)集"
     }
 }
 
@@ -2767,7 +2830,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.71")
+                        Text("版本 2.72")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

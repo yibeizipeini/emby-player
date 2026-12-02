@@ -36,7 +36,39 @@ final class ImageCacheStore {
         return img
     }
 
+    /// In-flight downloads, coalesced by URL and deliberately NOT
+    /// children of the calling view's task: a cell's .task is
+    /// cancelled by scrolling, navigation and view-identity churn,
+    /// and every cancelled load used to take its poster down with
+    /// it — his exported log (2026-12-02) showed nothing but
+    /// "cancelled" on image.tmdb.org AND his own server alike,
+    /// which is why the grid was grey while the network was fine.
+    /// Now the download runs to completion on its own, lands in
+    /// the caches, and whichever cell is alive picks it up.
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let inFlightLock = NSLock()
+
     func load(url: URL) async -> UIImage? {
+        if let hit = cachedImage(for: url) { return hit }
+        let key = url.absoluteString
+        inFlightLock.lock()
+        if let existing = inFlight[key] {
+            inFlightLock.unlock()
+            return await existing.value
+        }
+        let task = Task.detached { [self] in
+            let img = await download(url)
+            inFlightLock.lock()
+            inFlight[key] = nil
+            inFlightLock.unlock()
+            return img
+        }
+        inFlight[key] = task
+        inFlightLock.unlock()
+        return await task.value
+    }
+
+    private func download(_ url: URL) async -> UIImage? {
         if let hit = cachedImage(for: url) { return hit }
         // Failures are PLogged with the real error (his 2026-12-02
         // question "为啥 TMDB 加载失败" was unanswerable: the old
