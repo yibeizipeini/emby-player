@@ -38,8 +38,26 @@ final class ImageCacheStore {
 
     func load(url: URL) async -> UIImage? {
         if let hit = cachedImage(for: url) { return hit }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let img = UIImage(data: data) else { return nil }
+        // Failures are PLogged with the real error (his 2026-12-02
+        // question "为啥 TMDB 加载失败" was unanswerable: the old
+        // try? swallowed every error, so timeouts, TLS failures
+        // and 404s all looked identical — a grey cell).
+        let data: Data
+        do {
+            let (d, resp) = try await URLSession.shared.data(from: url)
+            if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                PLog.add(.player, "img load http=\(http.statusCode) \(url.host ?? "?")")
+                return nil
+            }
+            data = d
+        } catch {
+            PLog.add(.player, "img load failed \(url.host ?? "?"): \(error.localizedDescription)")
+            return nil
+        }
+        guard let img = UIImage(data: data) else {
+            PLog.add(.player, "img undecodable \(data.count)B \(url.host ?? "?")")
+            return nil
+        }
         mem.setObject(img, forKey: url as NSURL)
         let f = diskURL(for: url)
         ioQueue.async {
@@ -117,15 +135,23 @@ struct CachedImageView: View {
 /// going through URLCache and re-downloading on every visit.
 struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     let url: URL?
+    // Tried when the primary URL fails to load (his 2026-12-02
+    // report: a library grid where every TMDB poster failed and
+    // the cells stayed grey forever, because the server poster
+    // behind them was never attempted). Callers that pass no
+    // fallback keep the old single-URL behaviour.
+    var fallbackURL: URL? = nil
     let content: (Image) -> Content
     let placeholder: () -> Placeholder
 
     @State private var image: UIImage?
 
     init(url: URL?,
+         fallbackURL: URL? = nil,
          @ViewBuilder content: @escaping (Image) -> Content,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
+        self.fallbackURL = fallbackURL
         self.content = content
         self.placeholder = placeholder
     }
@@ -139,13 +165,34 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
             }
         }
         .task(id: url) {
-            image = nil
-            guard let url else { return }
+            guard let url else { image = nil; return }
             if let hit = ImageCacheStore.shared.cachedImage(for: url) {
                 image = hit
                 return
             }
-            image = await ImageCacheStore.shared.load(url: url)
+            // Keep the current image on screen while the new URL
+            // loads, and only fall back to the placeholder when
+            // every source failed (his 2026-12-02 report: posters
+            // flashed once then went grey — the server poster was
+            // already showing when the TMDB URL replaced it, the
+            // old code blanked the cell first and the TMDB load
+            // then failed). With a fallback set, a failed primary
+            // lands on the fallback instead of grey.
+            if let loaded = await ImageCacheStore.shared.load(url: url) {
+                image = loaded
+                return
+            }
+            if let fallbackURL, fallbackURL != url {
+                if let hit = ImageCacheStore.shared.cachedImage(for: fallbackURL) {
+                    image = hit
+                    return
+                }
+                if let loaded = await ImageCacheStore.shared.load(url: fallbackURL) {
+                    image = loaded
+                    return
+                }
+            }
+            image = nil
         }
     }
 }

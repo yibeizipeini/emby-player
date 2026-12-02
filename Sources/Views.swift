@@ -48,28 +48,6 @@ func formatDuration(_ ticks: Int64) -> String {
     return h > 0 ? "\(h)小时\(m)分" : "\(m)分钟"
 }
 
-/// "5分钟前 / 9小时前 / 1周前" from an Emby ISO timestamp, for the
-/// Continue Watching list cards (reference design he picked
-/// 2026-12-01). Nil when the timestamp is missing/unparseable.
-func relativeTimeText(_ iso: String?) -> String? {
-    guard let iso else { return nil }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    var date = f.date(from: iso)
-    if date == nil {
-        f.formatOptions = [.withInternetDateTime]
-        date = f.date(from: iso)
-    }
-    guard let date else { return nil }
-    let secs = max(0, Date().timeIntervalSince(date))
-    if secs < 60 { return "刚刚" }
-    if secs < 3600 { return "\(Int(secs / 60))分钟前" }
-    if secs < 86400 { return "\(Int(secs / 3600))小时前" }
-    if secs < 7 * 86400 { return "\(Int(secs / 86400))天前" }
-    if secs < 30 * 86400 { return "\(Int(secs / (7 * 86400)))周前" }
-    if secs < 365 * 86400 { return "\(Int(secs / (30 * 86400)))个月前" }
-    return "\(Int(secs / (365 * 86400)))年前"
-}
 
 // MARK: - Login
 
@@ -772,29 +750,26 @@ struct WideCard: View {
     }
 }
 
-/// 「继续观看」查看全部页：宽卡单列竖排、宽度撑满（左右留边距），
-/// 骨架与 PosterGridView 对齐（AppBackground + ScrollView）；
-/// 点卡走 onSelect 回调（HomeView 往 homePath 里 append），
-/// 与行内点卡行为一致，不另注册导航目的地
+/// 「继续观看」查看全部页：双列宽卡（2026-12-02 他试过单列版后
+/// 拍板回退到昨天的双列；单列版 ResumeListCard 与 relativeTimeText
+/// 随之删除，其余 v2.68/v2.69 的修复不动）
 struct WideGridView: View {
-    @EnvironmentObject var client: EmbyClient
     let title: String
     let items: [EmbyItem]
     var onSelect: ((EmbyItem) -> Void)? = nil
     var onPlay: ((EmbyItem) -> Void)? = nil
 
-    // 本季总集数（"集 8/12" 的分母）：按剧懒查一次，查不到就不显示
-    @State private var seasonTotals: [String: Int] = [:]
+    // 双列（他 2026-12-01 选的优化 2）：一排两张、一屏看更多
+    private let columns = [GridItem(.flexible(), spacing: 14),
+                           GridItem(.flexible(), spacing: 14)]
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                     ForEach(items) { item in
-                        ResumeListCard(item: item,
-                                       seasonTotal: seasonTotal(for: item),
-                                       onPlay: onPlay)
+                        WideCard(item: item, fillsWidth: true, onPlay: onPlay)
                             .contentShape(Rectangle())
                             .onTapGesture { onSelect?(item) }
                     }
@@ -803,177 +778,6 @@ struct WideGridView: View {
             }
         }
         .navigationTitle(title)
-        .task(id: items.map(\.Id).joined()) { await loadSeasonTotals() }
-    }
-
-    private func seasonTotal(for item: EmbyItem) -> Int? {
-        guard item.type == "Episode", let sid = item.SeriesId,
-              let season = item.ParentIndexNumber else { return nil }
-        return seasonTotals["\(sid)|\(season)"]
-    }
-
-    private func loadSeasonTotals() async {
-        let seriesIds = Set(items.filter { $0.type == "Episode" }.compactMap(\.SeriesId))
-        for sid in seriesIds where !seasonTotals.keys.contains(where: { $0.hasPrefix("\(sid)|") }) {
-            guard let eps = try? await client.fetchEpisodes(seriesId: sid) else { continue }
-            var counts: [Int: Int] = [:]
-            for ep in eps { counts[ep.ParentIndexNumber ?? 0, default: 0] += 1 }
-            for (season, count) in counts {
-                seasonTotals["\(sid)|\(season)"] = count
-            }
-        }
-    }
-}
-
-/// Continue Watching list card (reference design he picked
-/// 2026-12-01 from another client): one row per item — thumbnail
-/// left with a play + percentage badge, title / last-played /
-/// episode line right, thin progress bar under the text. The page
-/// background stays AppBackground ("除了背景，背景不动它"); the
-/// card fill adapts to light/dark instead of the reference's
-/// purple. Top-right carries the production company / network
-/// (logo, else its name) — he asked for that explicitly for this
-/// page (2026-12-01 22:25), separate from the detail-page logo
-/// he cancelled earlier the same day.
-private struct ResumeListCard: View {
-    @EnvironmentObject var client: EmbyClient
-    let item: EmbyItem
-    var seasonTotal: Int? = nil
-    var onPlay: ((EmbyItem) -> Void)? = nil
-    @AppStorage("emby_note") private var note = ""
-    @State private var tmdbImage: URL?
-    @State private var studio: TMDBClient.TMDBStudio?
-
-    private var pct: Double? {
-        guard let p = item.UserData?.PlayedPercentage, p > 0, p < 100 else { return nil }
-        return p
-    }
-
-    private var headline: String { item.SeriesName ?? item.Name }
-
-    private var metaLine1: String? {
-        var parts: [String] = []
-        if let rel = relativeTimeText(item.UserData?.LastPlayedDate) { parts.append(rel) }
-        // His rule (2026-12-01): show the remark he edits on the
-        // library page (emby_note, e.g. 微风), never the server
-        // connection address client.server holds.
-        let remark = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !remark.isEmpty { parts.append(remark) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var metaLine2: String {
-        if item.type == "Episode" {
-            var s = ""
-            if let season = item.ParentIndexNumber { s += "第\(season)季 " }
-            if let ep = item.IndexNumber {
-                s += "集 \(ep)"
-                if let total = seasonTotal { s += "/\(total)" }
-            }
-            return s.isEmpty ? "剧集" : s + " · 剧集"
-        }
-        return item.type == "Movie" ? "电影" : "剧集"
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            ZStack(alignment: .bottomLeading) {
-                Color(UIColor.label).opacity(0.10)
-                if let url = tmdbImage ?? client.backdropURL(item, maxWidth: 640) {
-                    CachedImageView(url: url, fallbackURL: episodeFallbackURL)
-                }
-                if let pct {
-                    // The badge doubles as the direct-resume play
-                    // button (the grid card's ▶ he picked 2026-12-01).
-                    Button {
-                        onPlay?(item)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "play.fill").font(.system(size: 8))
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.35)).frame(width: 26, height: 3)
-                                Capsule().fill(Color.white).frame(width: 26 * CGFloat(pct) / 100, height: 3)
-                            }
-                            Text(String(format: "%.1f%%", pct))
-                                .font(.caption2).bold()
-                        }
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                        .frame(height: 26)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 7)
-                    .padding(.bottom, 2)
-                }
-            }
-            .frame(width: 148, height: 83)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .itemUserDataMenu(item: item, client: client)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(headline)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(Color(UIColor.label))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    // No logo artwork -> show nothing at all
-                    // (his rule, 2026-12-01: "没logo就不显示").
-                    if let logoURL = studio?.logoURL {
-                        CachedAsyncImage(url: logoURL) { img in
-                            img.resizable().scaledToFit()
-                        } placeholder: {
-                            Color.clear
-                        }
-                        // 24 tall: at 16 the squarish studio marks
-                        // (Universal, Pearl, CFGC) shrank to stamps
-                        // (he flagged them too small, 2026-12-01).
-                        .frame(maxWidth: 88, maxHeight: 24)
-                    }
-                }
-                if let metaLine1 {
-                    Text(metaLine1)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Text(metaLine2)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let pct {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color(UIColor.label).opacity(0.14))
-                            Capsule().fill(Color.red)
-                                .frame(width: geo.size.width * CGFloat(pct) / 100)
-                        }
-                    }
-                    .frame(height: 3.5)
-                    .padding(.top, 2)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(Color(UIColor.secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.05), lineWidth: 0.8))
-        .task(id: item.Id) {
-            if item.type == "Episode" {
-                tmdbImage = await TMDBClient.shared.fetchEpisodeStillURL(for: item)
-            } else {
-                tmdbImage = await TMDBClient.shared.fetchBackdropURL(for: item, size: "w780")
-            }
-            studio = await TMDBClient.shared.fetchStudio(for: item)
-        }
-    }
-
-    private var episodeFallbackURL: URL? {
-        guard item.type == "Episode", let sid = item.SeriesId, !sid.isEmpty else { return nil }
-        return client.backdropURL(forId: sid, maxWidth: 640)
     }
 }
 
@@ -1115,7 +919,7 @@ struct PosterCell: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 if let url = tmdbPoster ?? client.imageURL(item) {
-                    CachedAsyncImage(url: url) { img in
+                    CachedAsyncImage(url: url, fallbackURL: client.imageURL(item)) { img in
                         img.resizable().scaledToFill()
                     } placeholder: {
                         Color(UIColor.label).opacity(0.12)
@@ -2927,7 +2731,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.69")
+                        Text("版本 2.70")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

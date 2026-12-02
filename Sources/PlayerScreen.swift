@@ -819,7 +819,14 @@ struct PlayerScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { showOverview = false }
+                    // Icon-only on purpose: a text toolbar button
+                    // gets an elliptical glass capsule on iOS 26,
+                    // an icon gets a circle — he asked for the
+                    // circle (2026-12-01, "简介按钮是个椭圆改成圆形").
+                    Button { showOverview = false } label: {
+                        Image(systemName: "xmark")
+                            .fontWeight(.bold)
+                    }
                 }
             }
         }

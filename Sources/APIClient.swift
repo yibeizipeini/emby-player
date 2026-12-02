@@ -97,6 +97,7 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         var Played: Bool?
         var PlayedPercentage: Double?
         let IsFavorite: Bool?
+        let PlayCount: Int?
         let LastPlayedDate: String?
     }
 
@@ -394,18 +395,34 @@ final class EmbyClient: ObservableObject {
     /// Drop an item out of Continue Watching WITHOUT marking it
     /// played: zero the saved position and clear the played flag
     /// through the user-data update endpoint.
+    ///
+    /// The body must round-trip the item's CURRENT user data with
+    /// only the resume fields zeroed. A partial body with just the
+    /// three resume fields came back 2xx but the position did not
+    /// stick server-side — the card reappeared on the next Resume
+    /// reload (his report, 2026-12-02: "移出了又回来"). The result
+    /// is PLogged either way; the old try? at the call site hid
+    /// every failure.
     func clearResume(itemId: String) async throws {
-        let body = try JSONSerialization.data(withJSONObject: [
+        let ud = (try? await fetchItemDetail(id: itemId))?.UserData
+        var payload: [String: Any] = [
             "Played": false,
             "PlaybackPositionTicks": 0,
             "PlayedPercentage": 0,
-        ])
+        ]
+        if let fav = ud?.IsFavorite { payload["IsFavorite"] = fav }
+        if let pc = ud?.PlayCount { payload["PlayCount"] = pc }
+        if let lpd = ud?.LastPlayedDate { payload["LastPlayedDate"] = lpd }
+        let body = try JSONSerialization.data(withJSONObject: payload)
         let req = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/UserData", method: "POST", body: body)
         let (_, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(code) else {
+            PLog.add(.player, "clearResume \(itemId) failed http=\(code)")
+            throw NSError(domain: "EmbyPlayer", code: code,
                           userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
         }
+        PLog.add(.player, "clearResume \(itemId) ok http=\(code)")
     }
 
     // MARK: - Library
@@ -856,43 +873,6 @@ actor TMDBClient {
               let u = URL(string: "https://image.tmdb.org/t/p/w500" + path) else { return nil }
         logoCache[item.Id] = u
         return u
-    }
-
-    /// Production company / broadcast network for the Continue
-    /// Watching list cards (he asked for it 2026-12-01: "右上角应
-    /// 该是制作公司"): TMDB details — TV takes networks[0], movies
-    /// the first production company that has a logo (else the
-    /// first company). Returns the name too, so the card can fall
-    /// back to text when TMDB has no logo artwork.
-    struct TMDBStudio {
-        let name: String
-        let logoURL: URL?
-    }
-
-    private var studioCache: [String: TMDBStudio] = [:]
-
-    func fetchStudio(for item: EmbyItem) async -> TMDBStudio? {
-        if let hit = studioCache[item.Id] { return hit }
-        guard !apiKey.isEmpty else { return nil }
-        let mediaType = item.type == "Movie" ? "movie" : "tv"
-        let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
-        guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
-        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
-                             URLQueryItem(name: "language", value: "zh-CN")]
-        guard let url = comps?.url,
-              let data = await tmdbData(for: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let entries = (obj[mediaType == "tv" ? "networks" : "production_companies"] as? [[String: Any]]) ?? []
-        guard !entries.isEmpty else { return nil }
-        let chosen = entries.first { ($0["logo_path"] as? String) != nil } ?? entries[0]
-        guard let name = chosen["name"] as? String, !name.isEmpty else { return nil }
-        // w500 source: at the enlarged 24pt render size the
-        // w185 artwork would upscale and soften on wide marks.
-        let logoURL = (chosen["logo_path"] as? String).map { URL(string: "https://image.tmdb.org/t/p/w500" + $0) } ?? nil
-        let studio = TMDBStudio(name: name, logoURL: logoURL)
-        studioCache[item.Id] = studio
-        return studio
     }
 
     private var posterCache: [String: URL] = [:]
