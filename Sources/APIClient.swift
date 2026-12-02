@@ -904,7 +904,7 @@ actor TMDBClient {
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let seasons = json["seasons"] as? [[String: Any]] else { return [] }
-        return seasons.compactMap { d in
+        return seasons.compactMap { d -> TMDBSeason? in
             guard let n = (d["season_number"] as? NSNumber)?.intValue, n > 0 else { return nil }
             return TMDBSeason(number: n,
                               name: d["name"] as? String,
@@ -921,7 +921,7 @@ actor TMDBClient {
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let eps = json["episodes"] as? [[String: Any]] else { return [] }
-        return eps.compactMap { d in
+        return eps.compactMap { d -> TMDBEpisode? in
             guard let n = (d["episode_number"] as? NSNumber)?.intValue else { return nil }
             return TMDBEpisode(number: n,
                                name: d["name"] as? String,
@@ -1055,7 +1055,7 @@ actor TMDBClient {
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = json["results"] as? [[String: Any]] else { return [] }
-        return results.compactMap { d in
+        return results.compactMap { d -> TMDBWork? in
             guard let id = (d["id"] as? NSNumber)?.intValue,
                   let title = d["title"] as? String else { return nil }
             return TMDBWork(
@@ -1088,7 +1088,7 @@ actor TMDBClient {
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = json["results"] as? [[String: Any]] else { return [] }
-        return results.compactMap { d in
+        return results.compactMap { d -> TMDBWork? in
             guard let mt = d["media_type"] as? String, mt == "movie" || mt == "tv",
                   let id = (d["id"] as? NSNumber)?.intValue else { return nil }
             let title = (mt == "movie" ? d["title"] : d["name"]) as? String

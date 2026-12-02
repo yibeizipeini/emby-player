@@ -1712,14 +1712,17 @@ struct PlayerScreen: View {
                         .font(.subheadline).bold()
                         .foregroundColor(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.55)
-                    Text(episodeRowSub(ep))
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.55))
-                        .lineLimit(1)
+                        // 不许缩小字体（他 2026-12-02 看截图说播放中
+                        // 那集标题字体怎么那么小）：原先 minimumScale
+                        // Factor 0.55 让长标题缩到半大、还被右侧
+                        // 「播放中」徽章挤得更窄；改为放不下就省略号
+                        // 截断，字号与其它集保持一致
                     if let ov = ep.Overview, !ov.isEmpty {
+                        // 简介字号必须明显小于标题（他 2026-12-02 看
+                        // 截图说简介比标题还大）：标题 subheadline、
+                        // 时长行 caption，简介再降一档用 caption2
                         Text(ov)
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundColor(.white.opacity(0.55))
                             .lineLimit(2)
                     }
@@ -1761,6 +1764,31 @@ struct PlayerScreen: View {
         }
         .frame(width: 104, height: 58)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        // 时长与已看百分比移进图里（他 2026-12-02 要求）：与详情页
+        // EpisodeCard 同款徽章——时长右下角、已看百分比左下角；
+        // 文字列里原来的那行随之去掉
+        .overlay(alignment: .bottomTrailing) {
+            if let ticks = ep.RunTimeTicks, ticks > 0 {
+                thumbBadge(formatTime(Double(ticks) / 10_000_000))
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if ep.UserData?.Played != true,
+               let pct = ep.UserData?.PlayedPercentage, pct > 0 {
+                thumbBadge("已看 \(Int(pct))%")
+            }
+        }
+    }
+
+    private func thumbBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2).bold()
+            .foregroundColor(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Color.black.opacity(0.55))
+            .clipShape(Capsule())
+            .padding(4)
     }
 
     private func episodeRowTitle(_ ep: EmbyItem) -> String {
@@ -1768,19 +1796,6 @@ struct PlayerScreen: View {
             return "第\(n)集 · \(ep.Name)"
         }
         return ep.Name
-    }
-
-    private func episodeRowSub(_ ep: EmbyItem) -> String {
-        var parts: [String] = []
-        if let ticks = ep.RunTimeTicks, ticks > 0 {
-            parts.append(formatTime(Double(ticks) / 10_000_000))
-        }
-        if ep.UserData?.Played == true {
-            parts.append("已看完")
-        } else if let pct = ep.UserData?.PlayedPercentage, pct > 0 {
-            parts.append("已看 \(Int(pct))%")
-        }
-        return parts.joined(separator: " · ")
     }
 
     private func closeEpisodePanel() {
