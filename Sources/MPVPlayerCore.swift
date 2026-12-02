@@ -143,6 +143,30 @@ public final class MPVSubtitleModel: ObservableObject {
 
 /// Display label for an mpv audio codec name, for the audio
 /// panel's badge ("ac3" -> "AC3", "truehd" -> "TrueHD").
+func mpvVideoCodecLabel(_ codec: String) -> String {
+    switch codec.lowercased() {
+    case "hevc": return "HEVC"
+    case "h264": return "H.264"
+    case "av1": return "AV1"
+    case "vp9": return "VP9"
+    case "mpeg4": return "MPEG-4"
+    case "vc1": return "VC-1"
+    default: return codec.uppercased()
+    }
+}
+
+func mpvSubCodecLabel(_ codec: String) -> String {
+    switch codec.lowercased() {
+    case "subrip": return "SRT"
+    case "ass", "ssa": return "ASS"
+    case "hdmv_pgs_subtitle", "pgssub": return "PGS"
+    case "dvd_subtitle": return "VobSub"
+    case "webvtt": return "WebVTT"
+    case "mov_text": return "TX3G"
+    default: return codec.uppercased()
+    }
+}
+
 func mpvAudioCodecLabel(_ codec: String) -> String {
     switch codec.lowercased() {
     case "ac3": return "AC3"
@@ -236,6 +260,18 @@ public enum MPVDynamicRange {
     case hlg
     case dolbyVision
     case unknown
+}
+
+/// Media-info rows measured by mpv from the actually loaded
+/// file; see MPVPlayer.streamProbe().
+public struct MPVStreamProbe {
+    public var videoText: String?
+    public var rangeText: String?
+    public var audioTexts: [String] = []
+    public var subTexts: [String] = []
+    public var hasData: Bool {
+        videoText != nil || !audioTexts.isEmpty || !subTexts.isEmpty
+    }
 }
 
 // MARK: - Player (rate / content mode / tracks facade)
@@ -333,6 +369,50 @@ public final class MPVPlayer {
     public var dynamicInfo: MPVDynamicInfo? {
         guard let layer else { return nil }
         return MPVDynamicInfo(bytesRead: layer.currentBytesRead)
+    }
+
+    /// Stream facts measured by mpv from the loaded file (media
+    /// info fallback, his pick 2026-12-02: his server returns
+    /// MediaSources with NO MediaStreams from every endpoint —
+    /// detail, full detail and PlaybackInfo all logged bare — so
+    /// the detail page's precache instance, which has the play
+    /// target's file open, is the only truthful source left).
+    public func streamProbe() -> MPVStreamProbe {
+        var probe = MPVStreamProbe()
+        let videos = tracks(mediaType: .video)
+        if let v = videos.first(where: { $0.isEnabled }) ?? videos.first {
+            var parts: [String] = []
+            let size = naturalSize
+            if size.width > 0, size.height > 0 {
+                let w = Int(size.width), h = Int(size.height)
+                var res = "\(w)×\(h)"
+                if h >= 2000 || w >= 3800 { res += " · 4K" }
+                else if h >= 1400 { res += " · 1440p" }
+                else if h >= 1000 { res += " · 1080p" }
+                else if h >= 700 { res += " · 720p" }
+                else { res += " · SD" }
+                parts.append(res)
+            }
+            if let c = v.codec, !c.isEmpty {
+                parts.append(mpvVideoCodecLabel(c))
+            }
+            probe.videoText = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+        switch dynamicRange {
+        case .dolbyVision: probe.rangeText = "杜比视界"
+        case .hdrPQ: probe.rangeText = "HDR"
+        case .hlg: probe.rangeText = "HLG"
+        case .sdr: probe.rangeText = "SDR"
+        case .unknown: break
+        }
+        probe.audioTexts = tracks(mediaType: .audio).map { t in
+            t.detail.isEmpty ? t.name : "\(t.name)（\(t.detail)）"
+        }
+        probe.subTexts = tracks(mediaType: .subtitle).map { t in
+            guard let c = t.codec, !c.isEmpty else { return t.name }
+            return "\(t.name)（\(mpvSubCodecLabel(c))）"
+        }
+        return probe
     }
 
     public func tracks(mediaType: AVMediaType) -> [MPVPlayerTrack] {

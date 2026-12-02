@@ -76,6 +76,9 @@ struct MainTabView: View {
                     .navigationDestination(for: EmbyItem.self) { item in
                         ItemDestination(item: item)
                     }
+                    .navigationDestination(for: TMDBWork.self) { work in
+                        TMDBDetailView(work: work)
+                    }
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             NavigationStack {

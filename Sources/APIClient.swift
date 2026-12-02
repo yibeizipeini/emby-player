@@ -764,6 +764,11 @@ struct TMDBWork: Identifiable, Hashable {
     let character: String?
     let popularity: Double
     let overview: String?
+    // Only filled for search-tab recommendations (trending):
+    // the detail fallback page needs a backdrop and the
+    // original-language title for library matching.
+    let backdropURL: URL? = nil
+    let originalTitle: String? = nil
 
     var id: String { "\(mediaType)-\(tmdbId)" }
 
@@ -771,6 +776,33 @@ struct TMDBWork: Identifiable, Hashable {
         guard let date, date.count >= 4 else { return nil }
         return Int(date.prefix(4))
     }
+}
+
+/// One season of a TMDB series (TMDB detail fallback page).
+struct TMDBSeason: Identifiable, Hashable {
+    let number: Int
+    let name: String?
+    let episodeCount: Int
+    var id: Int { number }
+}
+
+/// One episode of a TMDB season (TMDB detail fallback page).
+struct TMDBEpisode: Identifiable, Hashable {
+    let number: Int
+    let name: String?
+    let overview: String?
+    let stillURL: URL?
+    let runtime: Int?
+    var id: Int { number }
+}
+
+/// Header meta for a TMDB title (TMDB detail page mirrors the
+/// library detail page: genres line + date · country · runtime).
+struct TMDBWorkMeta {
+    var genres: [String] = []
+    var dateText: String? = nil
+    var country: String? = nil
+    var runtimeText: String? = nil
 }
 
 // MARK: - TMDB credits (cast is fetched by the app itself, never from Emby)
@@ -843,6 +875,122 @@ actor TMDBClient {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Credits straight from a TMDB id (TMDB detail page for
+    /// titles the library does not have).
+    func fetchCredits(mediaType: String, tmdbId: Int) async -> [EmbyPerson] {
+        guard !apiKey.isEmpty else { return [] }
+        return await credits(mediaType: mediaType, tmdbId: tmdbId)
+    }
+
+    /// Backdrop stills for a TMDB title (TMDB detail page).
+    func fetchStills(mediaType: String, tmdbId: Int) async -> [URL] {
+        guard !apiKey.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let backs = json["backdrops"] as? [[String: Any]] else { return [] }
+        return backs.prefix(12).compactMap { d in
+            (d["file_path"] as? String).flatMap { URL(string: "https://image.tmdb.org/t/p/w780" + $0) }
+        }
+    }
+
+    /// Season list for a TMDB series (TMDB detail page).
+    func fetchSeasons(tmdbId: Int) async -> [TMDBSeason] {
+        guard !apiKey.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let seasons = json["seasons"] as? [[String: Any]] else { return [] }
+        return seasons.compactMap { d in
+            guard let n = (d["season_number"] as? NSNumber)?.intValue, n > 0 else { return nil }
+            return TMDBSeason(number: n,
+                              name: d["name"] as? String,
+                              episodeCount: (d["episode_count"] as? NSNumber)?.intValue ?? 0)
+        }
+    }
+
+    /// Episode list for one TMDB season (TMDB detail page).
+    func fetchEpisodes(tmdbId: Int, season: Int) async -> [TMDBEpisode] {
+        guard !apiKey.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(season)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let eps = json["episodes"] as? [[String: Any]] else { return [] }
+        return eps.compactMap { d in
+            guard let n = (d["episode_number"] as? NSNumber)?.intValue else { return nil }
+            return TMDBEpisode(number: n,
+                               name: d["name"] as? String,
+                               overview: d["overview"] as? String,
+                               stillURL: (d["still_path"] as? String)
+                                   .flatMap { URL(string: "https://image.tmdb.org/t/p/w300" + $0) },
+                               runtime: (d["runtime"] as? NSNumber)?.intValue)
+        }
+    }
+
+    /// Trailers straight from a TMDB id (TMDB detail page).
+    func fetchTrailersById(mediaType: String, tmdbId: Int) async -> [(name: String, url: String)] {
+        guard !apiKey.isEmpty else { return [] }
+        var found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: "zh-CN")
+        if found.isEmpty {
+            found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: "en-US")
+        }
+        if found.isEmpty {
+            found = await videos(mediaType: mediaType, tmdbId: tmdbId, language: nil)
+        }
+        return found
+    }
+
+    /// Title logo straight from a TMDB id (TMDB detail page):
+    /// widest zh logo first, then en, then language-less.
+    func fetchLogoById(mediaType: String, tmdbId: Int) async -> URL? {
+        guard !apiKey.isEmpty else { return nil }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        guard let url = comps?.url,
+              let data = await tmdbData(for: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let logos = obj["logos"] as? [[String: Any]], !logos.isEmpty else { return nil }
+        func width(_ d: [String: Any]) -> Int { (d["width"] as? NSNumber)?.intValue ?? 0 }
+        func widest(_ lang: String?) -> [String: Any]? {
+            logos.filter { ($0["iso_639_1"] as? String) == lang }.max { width($0) < width($1) }
+        }
+        let chosen = widest("zh") ?? widest("en") ?? widest(nil) ?? logos.max { width($0) < width($1) }
+        guard let path = chosen?["file_path"] as? String else { return nil }
+        return URL(string: "https://image.tmdb.org/t/p/w500" + path)
+    }
+
+    /// Header meta straight from a TMDB id (TMDB detail page):
+    /// genres + premiere date + country + runtime, zh-CN.
+    func fetchWorkMeta(mediaType: String, tmdbId: Int) async -> TMDBWorkMeta {
+        var meta = TMDBWorkMeta()
+        guard !apiKey.isEmpty else { return meta }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return meta }
+        meta.genres = (json["genres"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        let rawDate = (json["release_date"] as? String) ?? (json["first_air_date"] as? String)
+        if let rawDate, rawDate.count >= 10 {
+            let parts = rawDate.prefix(10).split(separator: "-")
+            if parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) {
+                meta.dateText = "\(y)年\(m)月\(d)日"
+            }
+        }
+        meta.country = (json["production_countries"] as? [[String: Any]])?.first?["name"] as? String
+        let minutes = (json["runtime"] as? NSNumber)?.intValue
+            ?? (json["episode_run_time"] as? [NSNumber])?.first?.intValue
+        if let minutes, minutes > 0 {
+            meta.runtimeText = minutes >= 60 ? "\(minutes / 60)小时\(minutes % 60)分" : "\(minutes)分钟"
+        }
+        return meta
+    }
+
     func fetchPeople(for item: EmbyItem) async -> [EmbyPerson] {
         if let hit = cache[item.Id] { return hit }
         guard !apiKey.isEmpty else { return [] }
@@ -896,6 +1044,72 @@ actor TMDBClient {
 
     /// Filmography from TMDB combined_credits (cast only), newest
     /// first, undated entries last, capped at 60.
+    /// Trending movies this week, for the search tab's
+    /// recommendation grid (his pick 2026-12-02: TMDB source,
+    /// tap enters a detail page either way).
+    func fetchTrendingMovies() async -> [TMDBWork] {
+        guard !apiKey.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/trending/movie/week")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN")]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [[String: Any]] else { return [] }
+        return results.compactMap { d in
+            guard let id = (d["id"] as? NSNumber)?.intValue,
+                  let title = d["title"] as? String else { return nil }
+            return TMDBWork(
+                tmdbId: id,
+                mediaType: "movie",
+                title: title,
+                date: d["release_date"] as? String,
+                posterURL: (d["poster_path"] as? String)
+                    .flatMap { URL(string: "https://image.tmdb.org/t/p/w342" + $0) },
+                character: nil,
+                popularity: (d["popularity"] as? NSNumber)?.doubleValue ?? 0,
+                overview: d["overview"] as? String,
+                backdropURL: (d["backdrop_path"] as? String)
+                    .flatMap { URL(string: "https://image.tmdb.org/t/p/w1280" + $0) },
+                originalTitle: d["original_title"] as? String
+            )
+        }
+    }
+
+    /// Title search across TMDB movies + series, for the search
+    /// tab's unified search (his call 2026-12-02: searching must
+    /// also find titles the server does NOT have).
+    func searchWorks(query: String) async -> [TMDBWork] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty, !q.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/multi")
+        comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
+                             URLQueryItem(name: "language", value: "zh-CN"),
+                             URLQueryItem(name: "query", value: q)]
+        guard let url = comps?.url, let data = await tmdbData(for: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [[String: Any]] else { return [] }
+        return results.compactMap { d in
+            guard let mt = d["media_type"] as? String, mt == "movie" || mt == "tv",
+                  let id = (d["id"] as? NSNumber)?.intValue else { return nil }
+            let title = (mt == "movie" ? d["title"] : d["name"]) as? String
+            guard let title, !title.isEmpty else { return nil }
+            return TMDBWork(
+                tmdbId: id,
+                mediaType: mt,
+                title: title,
+                date: (mt == "movie" ? d["release_date"] : d["first_air_date"]) as? String,
+                posterURL: (d["poster_path"] as? String)
+                    .flatMap { URL(string: "https://image.tmdb.org/t/p/w342" + $0) },
+                character: nil,
+                popularity: (d["popularity"] as? NSNumber)?.doubleValue ?? 0,
+                overview: d["overview"] as? String,
+                backdropURL: (d["backdrop_path"] as? String)
+                    .flatMap { URL(string: "https://image.tmdb.org/t/p/w1280" + $0) },
+                originalTitle: (mt == "movie" ? d["original_title"] : d["original_name"]) as? String
+            )
+        }
+    }
+
     func fetchPersonCredits(tmdbId: Int) async -> [TMDBWork] {
         if let hit = personCreditsCache[tmdbId] { return hit }
         guard !apiKey.isEmpty else { return [] }
