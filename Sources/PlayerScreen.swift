@@ -655,9 +655,9 @@ struct PlayerScreen: View {
                             reportStopped()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(.white)
-                                .frame(width: 40, height: 40)
+                                .frame(width: 46, height: 46)
                                 .glassEffect(.regular, in: Circle())
                                 // The one chrome button that had no explicit
                                 // hit shape: with glassEffect the tap could
@@ -906,9 +906,9 @@ struct PlayerScreen: View {
                             closeMore()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1079,9 +1079,9 @@ struct PlayerScreen: View {
                             closeSubtitles()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1155,9 +1155,9 @@ struct PlayerScreen: View {
                             closeAudio()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1232,9 +1232,9 @@ struct PlayerScreen: View {
                             closeSubtitleSettings()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1639,9 +1639,9 @@ struct PlayerScreen: View {
                             closeEpisodePanel()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .glassEffect(.regular, in: Circle())
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())

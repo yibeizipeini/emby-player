@@ -488,6 +488,7 @@ public final class MPVPlayerViewController: UIViewController {
     var precacheMode = false
     // Adoption video kick state (see viewDidLayoutSubviews).
     private var adoptedFromPrecache = false
+    private var adoptionReloadPending = false
     private var lastVideoKickSize: CGSize = .zero
     private var pendingVideoKick: DispatchWorkItem?
     private var didSetup = false
@@ -526,31 +527,40 @@ public final class MPVPlayerViewController: UIViewController {
                 metalLayer.drawableSize = target
             }
         }
-        // Adoption video kick: a precache instance built its
-        // video output against the detail page's hidden layer.
-        // After adoption the file decodes (audio plays, position
-        // advances, download runs) but frames present black or
-        // garbled — the single immediate video-reload of v2.85
-        // still lost the race sometimes (his report 2026-12-03
-        // 00:10: black AND 花屏， probabilistic): it fired at the
-        // first big layout, which can be the PORTRAIT size
-        // before rotation settles, or before the new drawable
-        // size has actually propagated to the swapchain. So the
-        // kick now waits for the size to SETTLE: every layout at
-        // a new real size (re)arms a 0.35s timer, and only when
-        // the size has stopped changing does the video-reload
-        // fire — once per distinct settled size, so a rotation
-        // after adoption re-kicks at the landscape size too.
-        // Position and demuxer cache survive a video-reload.
+        // Adoption repair: a precache instance built its video
+        // output against the detail page's hidden layer. After
+        // adoption the file decodes (audio plays, position
+        // advances, download runs) but frames present shrunk
+        // into the bottom-left corner — the VO/swapchain keeps
+        // the geometry of its first load. v2.85's immediate
+        // video-reload and v2.86's settled-size video-reload
+        // both fired at the CORRECT final size (874x402 in the
+        // 2026-12-03 01:09 log) and the picture was still wrong
+        // (his screenshot 01:06): video-reload does not re-init
+        // the VO at the new size. What provably DOES re-init at
+        // the current size is a fresh loadfile — every cold
+        // start and every next-episode transition renders right
+        // through one. So once the post-adoption size settles
+        // (0.35s stable), reload the same file ONCE at the live
+        // position; from then on this instance is an ordinary
+        // load and no further kicks happen. Cost: the demuxer
+        // cache is dropped, so playback re-buffers briefly —
+        // correctness over instant start.
         if precacheMode, adoptedFromPrecache {
             let b = view.bounds.size
             if b.width > 100, b.height > 100, b != lastVideoKickSize {
                 pendingVideoKick?.cancel()
                 let work = DispatchWorkItem { [weak self] in
-                    guard let self, self.view.bounds.size == b else { return }
+                    guard let self, !self.shuttingDown,
+                          self.view.bounds.size == b else { return }
                     self.lastVideoKickSize = b
-                    PLog.add(.player, "adoption video kick (video-reload) at \(Int(b.width))x\(Int(b.height))")
-                    self.command("video-reload")
+                    if self.adoptionReloadPending, let u = self.playUrl {
+                        self.adoptionReloadPending = false
+                        self.adoptedFromPrecache = false
+                        let pos = self.getDouble("time-pos")
+                        PLog.add(.player, "adoption reload (loadfile) at \(Int(b.width))x\(Int(b.height)) pos=\(Int(pos))s")
+                        self.loadFile(u, start: pos)
+                    }
                 }
                 pendingVideoKick = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
@@ -796,6 +806,7 @@ public final class MPVPlayerViewController: UIViewController {
     /// track and the audio session back for real playback.
     func restoreAudioForAdoption() {
         adoptedFromPrecache = true
+        adoptionReloadPending = true
         lastVideoKickSize = .zero
         setPropertyString("aid", "auto")
         activateAudioSession()

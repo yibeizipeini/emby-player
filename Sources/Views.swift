@@ -219,12 +219,16 @@ struct HomeView: View {
                 AppBackground()
                 // 轮播在场（或备图中、占位在场）时内容沉浸式顶到状态
                 // 栏下；轮播最终为空时不能忽略顶部安全区，否则第一
-                // 行会压到状态栏时钟上（2026-11-30 他截图反馈）
-                if heroSlides.isEmpty && !heroLoading {
-                    homeScroll
-                } else {
-                    homeScroll.ignoresSafeArea(edges: .top)
-                }
+                // 行会压到状态栏时钟上（2026-11-30 他截图反馈）。
+                // 写法必须是同一个 homeScroll 实例、只切 Edge.Set：
+                // 原来 if/else 两个分支在 SwiftUI 里是两个不同身份
+                // 的视图，heroLoading 一翻转就整页重建、.task 重跑
+                // load()、load 又翻 heroLoading——加载失败时（轮播
+                // 恒空）死循环：页面一直闪 + 不停打服务器把限流越
+                // 打越死（2026-12-03 01:16 他实报「首页一直闪」，
+                // 同分钟日志图片请求连串 429）。
+                homeScroll
+                    .ignoresSafeArea(edges: heroSlides.isEmpty && !heroLoading ? [] : .top)
             }
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
@@ -395,8 +399,27 @@ struct HomeView: View {
 
     private func load() async {
         heroLoading = true
-        resume = (try? await client.fetchResume()) ?? []
-        latest = (try? await client.fetchLatest(types: "Movie,Series")) ?? []
+        // 重载期间撤掉旧的失败提示：原来不清，加载中会同时挂着
+        // 转圈占位和「加载失败」两块（他 2026-12-03 01:16 截图
+        // 里同屏出现），看着像页面在闪
+        errorText = ""
+        // 失败必须留痕（他 2026-12-03 01:23 质问：首页加载失败
+        // 怎么不加在日志里）：原来全是 try? 静默吞错，失败了日
+        // 志里一个字都没有、自动上传也不触发，他只能干瞪眼。
+        // 现在逐路记下失败原因（API 层抛的 NSError code 就是
+        // HTTP 状态码），全灭走 PLog.error 触发自动上传，部分
+        // 失败也记一行备查。
+        var failures: [String] = []
+        func note(_ what: String, _ error: Error) {
+            let ns = error as NSError
+            failures.append(ns.domain == "EmbyPlayer"
+                ? "\(what) http=\(ns.code)"
+                : "\(what) \(ns.localizedDescription)")
+        }
+        do { resume = try await client.fetchResume() }
+        catch { resume = []; note("resume", error) }
+        do { latest = try await client.fetchLatest(types: "Movie,Series") }
+        catch { latest = []; note("latest", error) }
         // 轮播备图与分类行并行（原来串行：分类行要等轮播把 TMDB
         // 查完才开始，冷启动下面大片空白很久）；备完图先撤占位
         let heroTask = Task { await prepareHero(); heroLoading = false }
@@ -404,8 +427,11 @@ struct HomeView: View {
         // 照片、播放列表、收藏、直播等）跳过，取不到内容的库也不出
         let nonVideo: Set<String> = ["music", "musicvideos", "photos", "playlists",
                                      "collections", "boxsets", "livetv", "books", "games"]
+        var viewsList: [EmbyItem] = []
+        do { viewsList = try await client.fetchViews() }
+        catch { viewsList = []; note("views", error) }
         var rows: [(view: EmbyItem, items: [EmbyItem])] = []
-        for v in (try? await client.fetchViews()) ?? [] {
+        for v in viewsList {
             if let ct = v.CollectionType, nonVideo.contains(ct) { continue }
             let items = (try? await client.fetchLatestInLibrary(parentId: v.Id)) ?? []
             if !items.isEmpty { rows.append((v, items)) }
@@ -416,8 +442,12 @@ struct HomeView: View {
         // 定会误报「加载失败」把红字挂在轮播上方，2026-12-01 实拍）
         if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
             errorText = "加载失败或媒体库为空"
+            PLog.error(.ui, "home load failed: \(failures.isEmpty ? "all sources empty without error" : failures.joined(separator: "; "))")
         } else {
             errorText = ""
+            if !failures.isEmpty {
+                PLog.add(.ui, "home load partial failure: \(failures.joined(separator: "; "))")
+            }
         }
     }
 
@@ -1199,22 +1229,14 @@ struct DetailView: View {
     @State private var tmdbEpisodes: [TMDBEpisode] = []
     @State private var tmdbSeasonSelected = 1
 
-    /// True only for the inner DetailView a TMDB page swaps to
-    /// when the library match resolves: the outer page owns the
-    /// one back button, the inner renders none (his screenshot
-    /// 2026-12-03 00:02 showed both).
-    let suppressBackButton: Bool
-
-    init(item: EmbyItem, suppressBackButton: Bool = false) {
+    init(item: EmbyItem) {
         self.item = item
         self.tmdbWork = nil
-        self.suppressBackButton = suppressBackButton
     }
 
     init(tmdbWork: TMDBWork) {
         self.tmdbWork = tmdbWork
         self.item = EmbyItem.tmdbPlaceholder(tmdbWork)
-        self.suppressBackButton = false
     }
 
     private var tmdbMode: Bool { tmdbWork != nil && tmdbHit == nil }
@@ -1261,49 +1283,23 @@ struct DetailView: View {
     var body: some View {
         ZStack {
             if let hit = tmdbHit {
-                DetailView(item: hit, suppressBackButton: true)
+                DetailView(item: hit)
                     .id(hit.Id)
             } else {
                 detailBody
             }
         }
-        // THE back button — the only one in the whole detail
-        // tree, owned HERE on the outer body. detailBody carries
-        // none: when a TMDB entry swaps to the matched library
-        // item, the inner DetailView is this same view type, and
-        // a button inside detailBody rendered TWICE (his
-        // screenshot 2026-12-03 00:02: two circles at different
-        // heights) and the scroll-view-overlay original ate its
-        // taps (23:59). One button, on the outermost layer,
-        // always live. Style (his final word 2026-12-03
-        // 00:42-00:45, close-up crop provided): PURE frosted
-        // glass, no tint — the warm translucent circle that
-        // takes the poster's color; a systemBackground tint
-        // rendered it near-black in dark appearance, i.e. the
-        // dark button he had rejected. Size: unified at 40pt
-        // with the player's overview-sheet close button (the
-        // system glass circle he pointed at, 2026-12-03 00:47)
-        // — the StillViewer and trailer close buttons were
-        // changed to the same 40pt to match.
-        .overlay(alignment: .topLeading) {
-            if !suppressBackButton {
-                Button {
-                    PLog.add(.ui, "detail back tapped")
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(Color(UIColor.label))
-                        .frame(width: 40, height: 40)
-                        .glassEffect(.regular, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 16)
-                .padding(.top, 6)
-            }
-        }
-        .toolbar(.hidden, for: .navigationBar)
+        // Back navigation is the SYSTEM back button (his
+        // call 2026-12-03 01:21: every page-level back/close
+        // button becomes the system one). This page no longer
+        // hides the navigation bar nor draws its own button —
+        // the bar's glass chevron floats over the header image
+        // (the scroll view ignores the top safe area), exactly
+        // like the home grid pages he compared it against. The
+        // old custom button (and its suppressBackButton
+        // machinery for the TMDB swap-in) is gone: the system
+        // owns the one button for the pushed screen, so the
+        // double-button and dead-tap failures cannot recur.
         .task {
             if tmdbWork != nil {
                 await resolveTMDBMatch()
@@ -1360,7 +1356,6 @@ struct DetailView: View {
             .ignoresSafeArea(edges: .top)
             .noOverscroll()
         }
-        .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(item: $playItem, onDismiss: {
             rearmPrecacheIfNeeded()
             Task { await refreshAfterPlayback() }
@@ -2671,47 +2666,47 @@ struct StillViewer: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            TabView(selection: $page) {
-                ForEach(Array(urls.enumerated()), id: \.offset) { idx, u in
-                    CachedAsyncImage(url: u) { img in
-                        img.resizable().scaledToFit()
-                    } placeholder: {
-                        ProgressView().tint(.white)
+        // System close button (his call 2026-12-03 01:21):
+        // a NavigationStack hosts the toolbar xmark — the same
+        // system glass circle as the overview sheet — instead
+        // of the hand-drawn one.
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                TabView(selection: $page) {
+                    ForEach(Array(urls.enumerated()), id: \.offset) { idx, u in
+                        CachedAsyncImage(url: u) { img in
+                            img.resizable().scaledToFit()
+                        } placeholder: {
+                            ProgressView().tint(.white)
+                        }
+                        .tag(idx)
                     }
-                    .tag(idx)
                 }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            VStack {
-                HStack {
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                VStack {
                     Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
-                            .glassEffect(.regular, in: Circle())
-                            .contentShape(Circle())
+                    if urls.count > 1 {
+                        Text("\(page + 1) / \(urls.count)")
+                            .font(.caption).bold()
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.45))
+                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
                 }
-                Spacer()
-                if urls.count > 1 {
-                    Text("\(page + 1) / \(urls.count)")
-                        .font(.caption).bold()
-                        .foregroundColor(.white.opacity(0.85))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.45))
-                        .clipShape(Capsule())
+                .padding(16)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .fontWeight(.bold)
+                    }
                 }
             }
-            .padding(16)
         }
     }
 }
@@ -2729,25 +2724,24 @@ struct TrailerPlayerView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            WatchWebView(url: target.url)
-                .ignoresSafeArea()
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .glassEffect(.regular, in: Circle())
-                    .contentShape(Circle())
+        // System close button (his call 2026-12-03 01:21),
+        // same NavigationStack + toolbar pattern as the
+        // stills viewer; the web view stays full-bleed under
+        // the floating bar.
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                WatchWebView(url: target.url)
+                    .ignoresSafeArea()
             }
-            .buttonStyle(.plain)
-            .padding(.trailing, 16)
-            .padding(.top, 8)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .fontWeight(.bold)
+                    }
+                }
+            }
         }
     }
 }
@@ -3690,7 +3684,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.87")
+                        Text("版本 2.88")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
