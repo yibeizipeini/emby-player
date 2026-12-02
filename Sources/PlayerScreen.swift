@@ -19,6 +19,11 @@ final class PlaybackProgressBox {
     /// "watched 10 minutes, Continue Watching didn't move" —
     /// this relay server already 404s other standard writes).
     var playSessionId: String?
+    /// The in-flight session fetch: reports are sequenced
+    /// BEHIND it (his 2026-12-03 00:07 log: every report raced
+    /// ahead of the fetch and came back http=400/404, while the
+    /// fetch itself always landed http=200 got=true).
+    var sessionTask: Task<String?, Never>?
 }
 
 /// In-app playback diagnostic log: no computer needed. Records taps,
@@ -451,7 +456,7 @@ struct PlayerScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.top, 12)
+                .padding(.top, 4)
                 .padding(.trailing, 16)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .transition(.opacity)
@@ -469,7 +474,7 @@ struct PlayerScreen: View {
                         .padding(.vertical, 9)
                         .glassEffect(.clear, in: Capsule())
                 }
-                .padding(.top, 12)
+                .padding(.top, 4)
                 .padding(.trailing, 16)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
@@ -494,7 +499,7 @@ struct PlayerScreen: View {
                     .padding(.vertical, 9)
                     .glassEffect(.clear, in: Capsule())
                 }
-                .padding(.top, 58)
+                .padding(.top, 50)
                 .padding(.trailing, 16)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
@@ -1731,6 +1736,29 @@ struct PlayerScreen: View {
                             .foregroundColor(.white.opacity(0.55))
                             .lineLimit(2)
                     }
+                    // Playback progress as a LINE under the
+                    // overview, replacing the thumbnail's bottom-
+                    // left 「已看 N%」 badge (his call 2026-12-03
+                    // 00:21 from the picker screenshot: 「改成简
+                    // 介下面一条线，就代表播放进度」) — same red
+                    // bar language as the home continue-watching
+                    // cards. Partially watched only; fully played
+                    // keeps the green check on the right.
+                    if ep.UserData?.Played != true,
+                       let pct = ep.UserData?.PlayedPercentage,
+                       pct > 0, pct < 100 {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.18))
+                                    .frame(height: 3)
+                                Capsule().fill(Color.red)
+                                    .frame(width: geo.size.width * CGFloat(pct) / 100,
+                                           height: 3)
+                            }
+                        }
+                        .frame(height: 3)
+                        .padding(.top, 2)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer()
@@ -1769,25 +1797,18 @@ struct PlayerScreen: View {
         }
         .frame(width: 104, height: 58)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        // 时长与已看百分比移进图里（他 2026-12-02 要求）：与详情页
-        // EpisodeCard 同款徽章——时长右下角、已看百分比左下角；
-        // 文字列里原来的那行随之去掉。两个徽章必须在同一行里
-        // 用 Spacer 隔开：最初写成两个独立 overlay，104 点宽的
-        // 小图上「已看 53%」+「01:00」总宽超过图宽、糊成一团
-        // （他 2026-12-02 21:54 截图实锤）；字号也从 caption2
-        // 降到 9 点，否则一小时以上的时长徽章能占半张图
-        .overlay(alignment: .bottom) {
-            HStack(spacing: 2) {
-                if ep.UserData?.Played != true,
-                   let pct = ep.UserData?.PlayedPercentage, pct > 0 {
-                    thumbBadge("已看 \(Int(pct))%")
-                }
-                Spacer(minLength: 2)
-                if let ticks = ep.RunTimeTicks, ticks > 0 {
-                    thumbBadge(formatTime(Double(ticks) / 10_000_000))
-                }
+        // 时长徽章在图内右下角（字号 8 点，否则一小时以上的
+        // 时长能占半张图——2026-12-02 截图实锤）。已看百分比
+        // 不再进图：2026-12-03 起改成简介下方一条红线表示进度。
+        .overlay(alignment: .bottomTrailing) {
+            // Duration only, bottom-right. The watched-% badge
+            // that used to sit bottom-left moved OUT of the
+            // thumbnail: it is now the red progress line under
+            // the row's overview text (his call 2026-12-03).
+            if let ticks = ep.RunTimeTicks, ticks > 0 {
+                thumbBadge(formatTime(Double(ticks) / 10_000_000))
+                    .padding(3)
             }
-            .padding(3)
         }
     }
 
@@ -2446,16 +2467,24 @@ struct PlayerScreen: View {
                 Task { await resolveUpNext() }
             }
         }
-        client.reportPlaying(itemId: currentItem.Id, sessionId: progress.box.playSessionId)
-        // Open a real playback session for the reports that
-        // follow (see PlaybackProgressBox.playSessionId).
+        // Reports are sequenced BEHIND the session fetch: the
+        // 2026-12-03 00:07 log showed every report racing ahead
+        // of it (playing/progress/stopped all http=400, switch
+        // 404) while the fetch itself always lands 200. So:
+        // fetch first, THEN send Playing with the session id;
+        // progress ticks skip until the id is on hand; stopped
+        // awaits the same task (see reportStopped).
         progress.box.playSessionId = nil
         let startedItemId = currentItem.Id
+        let fetchTask = Task<String?, Never> {
+            await client.fetchPlaySessionId(itemId: startedItemId)
+        }
+        progress.box.sessionTask = fetchTask
         Task {
-            if let sid = await client.fetchPlaySessionId(itemId: startedItemId),
-               currentItem.Id == startedItemId {
-                progress.box.playSessionId = sid
-            }
+            let sid = await fetchTask.value
+            guard currentItem.Id == startedItemId else { return }
+            progress.box.playSessionId = sid
+            client.reportPlaying(itemId: startedItemId, sessionId: sid)
         }
         loadSkipSegments(for: currentItem)
     }
@@ -2527,11 +2556,14 @@ struct PlayerScreen: View {
         }
         let sel = coordinator.subtitleModel.selectedSubtitleInfo
         PLog.add(.tracks, "subtitle state selected=\(sel?.name ?? "none") cues=\(coordinator.subtitleModel.parts.count)")
+        // No session id yet -> skip this tick; a bare report is
+        // exactly what the server 400s (2026-12-03 log).
+        guard let sid = progress.box.playSessionId else { return }
         let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
                               isPaused: !coordinator.state.isPlaying,
-                              sessionId: progress.box.playSessionId)
+                              sessionId: sid)
     }
 
     private func reportStopped() {
@@ -2539,8 +2571,23 @@ struct PlayerScreen: View {
         guard !box.stoppedReported else { return }
         box.stoppedReported = true
         let ticks = Int64(max(0, box.seconds) * 10_000_000)
-        client.reportStopped(itemId: currentItem.Id, positionTicks: ticks,
-                             sessionId: box.playSessionId)
+        let itemId = currentItem.Id
+        if let sid = box.playSessionId {
+            client.reportStopped(itemId: itemId, positionTicks: ticks,
+                                 sessionId: sid)
+        } else if let task = box.sessionTask {
+            // Quick exits raced the fetch (his 00:03:46 stopped
+            // went out 2s after entry, before the session
+            // landed): wait for it, then report with the id.
+            Task {
+                let sid = await task.value
+                client.reportStopped(itemId: itemId, positionTicks: ticks,
+                                     sessionId: sid)
+            }
+        } else {
+            client.reportStopped(itemId: itemId, positionTicks: ticks,
+                                 sessionId: nil)
+        }
     }
 }
 

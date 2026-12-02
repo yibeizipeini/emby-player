@@ -488,7 +488,8 @@ public final class MPVPlayerViewController: UIViewController {
     var precacheMode = false
     // Adoption video kick state (see viewDidLayoutSubviews).
     private var adoptedFromPrecache = false
-    private var didAdoptionVideoKick = false
+    private var lastVideoKickSize: CGSize = .zero
+    private var pendingVideoKick: DispatchWorkItem?
     private var didSetup = false
     private var shuttingDown = false
     private var wasPlayingBeforeBackground = false
@@ -514,26 +515,46 @@ public final class MPVPlayerViewController: UIViewController {
         super.viewDidLayoutSubviews()
         metalLayer.frame = view.bounds
         if view.bounds.width > 1, view.bounds.height > 1 {
-            metalLayer.drawableSize = CGSize(
+            // Assign only on a REAL change: re-assigning the same
+            // drawableSize still invalidates the layer's drawables
+            // and forces a swapchain rebuild — a one-frame hitch
+            // on every layout pass, foreground returns included.
+            let target = CGSize(
                 width: view.bounds.width * metalLayer.contentsScale,
                 height: view.bounds.height * metalLayer.contentsScale)
+            if metalLayer.drawableSize != target {
+                metalLayer.drawableSize = target
+            }
         }
-        // Adoption video kick: a precache instance built its video
-        // output against the detail page's 2x2 hidden layer. After
-        // adoption the file decodes (audio plays, position
-        // advances, download runs) but no frame ever presents —
-        // black screen (his Squid Game S1E1, 2026-12-02 22:22:
-        // adopted start black at 01:24; exiting and replaying —
-        // a cold start — showed the picture immediately). Once
-        // the adopted view first lays out at a real size, force
-        // the video output to reconfigure against the full-size
-        // layer. Position and demuxer cache survive a
-        // video-reload; the start stays instant.
-        if precacheMode, adoptedFromPrecache, !didAdoptionVideoKick,
-           view.bounds.width > 100, view.bounds.height > 100 {
-            didAdoptionVideoKick = true
-            PLog.add(.player, "adoption video kick (video-reload) at \(Int(view.bounds.width))x\(Int(view.bounds.height))")
-            command("video-reload")
+        // Adoption video kick: a precache instance built its
+        // video output against the detail page's hidden layer.
+        // After adoption the file decodes (audio plays, position
+        // advances, download runs) but frames present black or
+        // garbled — the single immediate video-reload of v2.85
+        // still lost the race sometimes (his report 2026-12-03
+        // 00:10: black AND 花屏， probabilistic): it fired at the
+        // first big layout, which can be the PORTRAIT size
+        // before rotation settles, or before the new drawable
+        // size has actually propagated to the swapchain. So the
+        // kick now waits for the size to SETTLE: every layout at
+        // a new real size (re)arms a 0.35s timer, and only when
+        // the size has stopped changing does the video-reload
+        // fire — once per distinct settled size, so a rotation
+        // after adoption re-kicks at the landscape size too.
+        // Position and demuxer cache survive a video-reload.
+        if precacheMode, adoptedFromPrecache {
+            let b = view.bounds.size
+            if b.width > 100, b.height > 100, b != lastVideoKickSize {
+                pendingVideoKick?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.view.bounds.size == b else { return }
+                    self.lastVideoKickSize = b
+                    PLog.add(.player, "adoption video kick (video-reload) at \(Int(b.width))x\(Int(b.height))")
+                    self.command("video-reload")
+                }
+                pendingVideoKick = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+            }
         }
     }
 
@@ -550,9 +571,12 @@ public final class MPVPlayerViewController: UIViewController {
         coordinator.animate(alongsideTransition: { _ in
             self.metalLayer.frame = CGRect(origin: .zero, size: size)
             if size.width > 1, size.height > 1 {
-                self.metalLayer.drawableSize = CGSize(
+                let target = CGSize(
                     width: size.width * self.metalLayer.contentsScale,
                     height: size.height * self.metalLayer.contentsScale)
+                if self.metalLayer.drawableSize != target {
+                    self.metalLayer.drawableSize = target
+                }
             }
         })
     }
@@ -641,19 +665,55 @@ public final class MPVPlayerViewController: UIViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(userDefaultsDidChange), name: UserDefaults.didChangeNotification, object: nil)
     }
 
+    /// Delayed video teardown while backgrounded (see
+    /// enterBackground): quick app switches never pay it.
+    private var backgroundTeardown: DispatchWorkItem?
+    private var videoTornDown = false
+
     @objc private func enterBackground() {
-        // Fix black screen issue when app enters foreground again.
-        // Unlike the demo, only resume on foreground if playback was
-        // actually running; a user-paused video must stay paused.
+        // Pause immediately (audio must not blast inside another
+        // app), but DON'T tear the video chain down yet: the
+        // vid=no -> vid=auto cycle forces a full video re-init
+        // and re-decode on return, which reads as a visible
+        // hitch (his report 2026-12-03 00:19 — brief stutter
+        // after switching away and back). Quick switches (a
+        // peek, a notification reply) return inside the grace
+        // window and resume with the chain untouched. Only a
+        // real stay in the background pays the teardown, which
+        // still guards the long-suspension black screen the
+        // vid toggle was originally added for.
         wasPlayingBeforeBackground = !getFlag("pause")
         setPause(true)
-        setPropertyString("vid", "no")
+        backgroundTeardown?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, UIApplication.shared.applicationState == .background else { return }
+            self.videoTornDown = true
+            self.setPropertyString("vid", "no")
+        }
+        backgroundTeardown = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
     @objc private func enterForeground() {
-        setPropertyString("vid", "auto")
-        if wasPlayingBeforeBackground {
-            setPause(false)
+        backgroundTeardown?.cancel()
+        if videoTornDown {
+            videoTornDown = false
+            setPropertyString("vid", "auto")
+            // Sequence the resume: let the rebuilt video chain
+            // configure BEFORE the clock restarts, instead of
+            // unpausing in the same tick and dropping frames to
+            // catch up (the other half of the return hitch).
+            if wasPlayingBeforeBackground {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    self?.setPause(false)
+                }
+            }
+            PLog.add(.player, "foreground resume: video rebuilt")
+        } else {
+            if wasPlayingBeforeBackground {
+                setPause(false)
+            }
+            PLog.add(.player, "foreground resume: fast path")
         }
     }
 
@@ -736,6 +796,7 @@ public final class MPVPlayerViewController: UIViewController {
     /// track and the audio session back for real playback.
     func restoreAudioForAdoption() {
         adoptedFromPrecache = true
+        lastVideoKickSize = .zero
         setPropertyString("aid", "auto")
         activateAudioSession()
     }
@@ -1118,6 +1179,17 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     public func adoptFromPrecache() {
         guard options.precache else { return }
         viewController.restoreAudioForAdoption()
+        // A precache whose load FAILED (his 2026-12-03 00:04
+        // Squid Game precache timed out, end-file -13) has
+        // nothing to adopt: "no reload" would leave the player
+        // sitting in the error state. Fresh-load the same URL
+        // instead — same engine, same resume point.
+        if failedFlag, let u = url {
+            set(url: u, options: options)
+            play()
+            PLog.add(.player, "adopted precache had failed, fresh reload")
+            return
+        }
         if fileLoaded {
             engineDidLoadFile()
         }

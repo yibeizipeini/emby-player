@@ -534,22 +534,6 @@ final class EmbyClient: ObservableObject {
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
     }
 
-    /// Every episode's media sources in ONE call, keyed by
-    /// episode Id — the series media-info section shows all
-    /// episodes (his ask 2026-12-02 23:21), and per-episode
-    /// detail fetches would take one round trip each.
-    func fetchEpisodeSources(seriesId: String) async -> [String: [EmbyMediaSource]] {
-        let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=MediaSources"
-        let req = makeRequest(path: path)
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let result = try? JSONDecoder().decode(ItemsResult.self, from: data) else { return [:] }
-        var out: [String: [EmbyMediaSource]] = [:]
-        for ep in result.Items {
-            if let s = ep.MediaSources, !s.isEmpty { out[ep.Id] = s }
-        }
-        return out
-    }
-
     /// Season-level CommunityRating straight from the server's own
     /// season items, keyed by season number. Often empty - depends
     /// on what the server's metadata providers filled in.
@@ -786,19 +770,19 @@ final class EmbyClient: ObservableObject {
     func reportPlaying(itemId: String, sessionId: String?) {
         var json: [String: Any] = ["ItemId": itemId]
         if let sessionId { json["PlaySessionId"] = sessionId }
-        post(path: "/Sessions/Playing", json: json, label: "playing")
+        post(path: "/Sessions/Playing", json: json, label: "playing sid=\(sessionId != nil)")
     }
 
     func reportProgress(itemId: String, positionTicks: Int64, isPaused: Bool, sessionId: String?) {
         var json: [String: Any] = ["ItemId": itemId, "PositionTicks": positionTicks, "IsPaused": isPaused, "CanSeek": true]
         if let sessionId { json["PlaySessionId"] = sessionId }
-        post(path: "/Sessions/Playing/Progress", json: json, label: "progress")
+        post(path: "/Sessions/Playing/Progress", json: json, label: "progress sid=\(sessionId != nil)")
     }
 
     func reportStopped(itemId: String, positionTicks: Int64, sessionId: String?) {
         var json: [String: Any] = ["ItemId": itemId, "PositionTicks": positionTicks]
         if let sessionId { json["PlaySessionId"] = sessionId }
-        post(path: "/Sessions/Playing/Stopped", json: json, label: "stopped")
+        post(path: "/Sessions/Playing/Stopped", json: json, label: "stopped sid=\(sessionId != nil)")
     }
 
     /// Ask the server to open a playback session for an item and

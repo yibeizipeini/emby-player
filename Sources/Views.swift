@@ -1199,14 +1199,22 @@ struct DetailView: View {
     @State private var tmdbEpisodes: [TMDBEpisode] = []
     @State private var tmdbSeasonSelected = 1
 
-    init(item: EmbyItem) {
+    /// True only for the inner DetailView a TMDB page swaps to
+    /// when the library match resolves: the outer page owns the
+    /// one back button, the inner renders none (his screenshot
+    /// 2026-12-03 00:02 showed both).
+    let suppressBackButton: Bool
+
+    init(item: EmbyItem, suppressBackButton: Bool = false) {
         self.item = item
         self.tmdbWork = nil
+        self.suppressBackButton = suppressBackButton
     }
 
     init(tmdbWork: TMDBWork) {
         self.tmdbWork = tmdbWork
         self.item = EmbyItem.tmdbPlaceholder(tmdbWork)
+        self.suppressBackButton = false
     }
 
     private var tmdbMode: Bool { tmdbWork != nil && tmdbHit == nil }
@@ -1230,10 +1238,6 @@ struct DetailView: View {
     // (and its mpv instance) around the fresh box.
     @State private var precacheGen = 0
     @State private var mediaInfoExpanded = false
-    /// Series media info covers ALL episodes (his ask 2026-12-02
-    /// 23:21): episode Id -> its media sources, one fetch.
-    @State private var episodeSources: [String: [EmbyMediaSource]] = [:]
-    @State private var episodeInfoLoaded = false
     @State private var mediaInfoItem: EmbyItem? = nil
     @State private var mediaInfoFetchedSources: [EmbyMediaSource]? = nil
     @State private var mediaInfoProbe: MPVStreamProbe? = nil
@@ -1257,9 +1261,39 @@ struct DetailView: View {
     var body: some View {
         ZStack {
             if let hit = tmdbHit {
-                ItemDestination(item: hit)
+                DetailView(item: hit, suppressBackButton: true)
+                    .id(hit.Id)
             } else {
                 detailBody
+            }
+        }
+        // THE back button — the only one in the whole detail
+        // tree, owned HERE on the outer body. detailBody carries
+        // none: when a TMDB entry swaps to the matched library
+        // item, the inner DetailView is this same view type, and
+        // a button inside detailBody rendered TWICE (his
+        // screenshot 2026-12-03 00:02: two circles at different
+        // heights) and the scroll-view-overlay original ate its
+        // taps (23:59). One button, on the outermost layer,
+        // always live. Style: the big frosted-glass circle he
+        // picked from the double-button screenshot (22:10) —
+        // the TOP one; the dark lower one is gone by construction.
+        .overlay(alignment: .topLeading) {
+            if !suppressBackButton {
+                Button {
+                    PLog.add(.ui, "detail back tapped")
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundColor(Color(UIColor.label))
+                        .frame(width: 56, height: 56)
+                        .glassEffect(.regular.tint(Color(UIColor.systemBackground).opacity(0.55)), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 16)
+                .padding(.top, 6)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1274,15 +1308,23 @@ struct DetailView: View {
     private var detailBody: some View {
         ZStack {
             detailGradientBackground
-            // Hidden precache player: 2x2 and effectively invisible,
-            // but in the hierarchy so its mpv instance runs and
-            // buffers the play target (capped, paused, silent).
+            // Hidden precache player: FULL-SIZE but effectively
+            // invisible (opacity 0.01, under the scroll view,
+            // hit-testing off) so its mpv instance runs, buffers
+            // the play target (capped, paused, silent) AND builds
+            // its video output against a real full-screen layer
+            // from the start. The old 2x2 frame left the video
+            // output configured for a 2pt surface; after adoption
+            // that mismatch presented black/garbled frames
+            // probabilistically (his reports 2026-12-02 22:22 and
+            // 2026-12-03 00:10), and a reload race-patch on top
+            // was not reliable. Full-size removes the mismatch.
             if let target = precacheTarget {
                 MPVPlayerView(coordinator: precache.coordinator,
                               url: client.directStreamURL(target),
                               options: precacheOptions(for: target))
                     .id(precacheGen)
-                    .frame(width: 2, height: 2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity(0.01)
                     .allowsHitTesting(false)
             }
@@ -1310,26 +1352,6 @@ struct DetailView: View {
             }
             .ignoresSafeArea(edges: .top)
             .noOverscroll()
-            .overlay(alignment: .topLeading) {
-                // He picked the TOP button of the double-button
-                // screenshot (2026-12-02 22:10: 「用上面那个按钮」):
-                // the big frosted-glass circle, not the small dark
-                // one this page mirrored from DetailView. Recreated
-                // as the page's own button (the nav bar stays
-                // hidden, so no system button competes with it).
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(Color(UIColor.label))
-                        .frame(width: 56, height: 56)
-                        .glassEffect(.regular.tint(Color(UIColor.systemBackground).opacity(0.55)), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 16)
-                .padding(.top, 6)
-            }
         }
         .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(item: $playItem, onDismiss: {
@@ -1956,18 +1978,6 @@ struct DetailView: View {
     }
 
     private func loadMediaInfoIfNeeded() async {
-        // Series: the section covers ALL episodes (his ask
-        // 2026-12-02 23:21) — one fetch for every episode's
-        // sources, then the existing target flow below still
-        // runs so the play target keeps its mpv probe rows.
-        if isSeries, !episodeInfoLoaded, !mediaInfoLoading {
-            mediaInfoLoading = true
-            let all = await client.fetchEpisodeSources(seriesId: current.Id)
-            episodeSources = all
-            episodeInfoLoaded = true
-            mediaInfoLoading = false
-            PLog.add(.ui, "media info episodes: \(all.count)/\(episodes.count) have sources")
-        }
         // Sources on hand but WITHOUT stream details are not
         // enough: the section then renders only file names and
         // sizes (his report 2026-12-02) — pull the full item,
@@ -2036,60 +2046,9 @@ struct DetailView: View {
         PLog.add(.ui, "media info probe empty after waiting")
     }
 
-    private var sortedEpisodesForInfo: [EmbyItem] {
-        episodes.sorted {
-            (($0.ParentIndexNumber ?? 0), ($0.IndexNumber ?? 0))
-                < (($1.ParentIndexNumber ?? 0), ($1.IndexNumber ?? 0))
-        }
-    }
-
-    private func episodeInfoTitle(_ ep: EmbyItem) -> String {
-        var parts: [String] = []
-        if let s = ep.ParentIndexNumber, let e = ep.IndexNumber {
-            parts.append("第\(s)季第\(e)集")
-        } else if let e = ep.IndexNumber {
-            parts.append("第\(e)集")
-        }
-        if !ep.Name.isEmpty { parts.append(ep.Name) }
-        return parts.joined(separator: " · ")
-    }
-
-    /// Series media info: one group per episode — the mpv probe
-    /// rows ride along in the play target's group (the only
-    /// episode the precache has actually opened).
-    private var seriesMediaInfoContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(sortedEpisodesForInfo.enumerated()), id: \.offset) { idx, ep in
-                if idx > 0 { Divider() }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(episodeInfoTitle(ep))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(UIColor.label))
-                        .lineLimit(1)
-                    if ep.Id == playTarget?.Id, let probe = mediaInfoProbe {
-                        probeInfoView(probe)
-                    }
-                    if let srcs = episodeSources[ep.Id] ?? (ep.Id == playTarget?.Id ? mediaInfoSources : nil),
-                       !srcs.isEmpty {
-                        ForEach(Array(srcs.enumerated()), id: \.offset) { sidx, ms in
-                            if sidx > 0 { Divider() }
-                            mediaSourceView(ms, index: sidx, total: srcs.count)
-                        }
-                    } else if ep.Id != playTarget?.Id || mediaInfoProbe == nil {
-                        Text("暂无媒体信息")
-                            .font(.footnote)
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
-                    }
-                }
-            }
-        }
-    }
-
     @ViewBuilder
     private var mediaInfoContent: some View {
-        if isSeries, episodeInfoLoaded {
-            seriesMediaInfoContent
-        } else if let sources = mediaInfoSources {
+        if let sources = mediaInfoSources {
             VStack(alignment: .leading, spacing: 14) {
                 if let probe = mediaInfoProbe,
                    !sources.contains(where: { !($0.MediaStreams ?? []).isEmpty }) {
@@ -3724,7 +3683,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.85")
+                        Text("版本 2.86")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -4046,15 +4005,11 @@ private struct SecretEditorSheet: View {
                 Text(hint)
                     .font(.footnote)
                     .foregroundStyle(Color(UIColor.secondaryLabel))
-                if !initial.isEmpty {
-                    Button(role: .destructive) {
-                        onSave("")
-                        onClose()
-                    } label: {
-                        Text("清除密钥")
-                    }
-                    .padding(.top, 4)
-                }
+                // No 「清除密钥」 button: he had it removed from
+                // BOTH secret editors (2026-12-03 00:27) — this
+                // sheet is shared by the TMDB key and the log
+                // token, so one removal covers both. Clearing is
+                // still possible by emptying the field and saving.
             }
             .padding(20)
             .frame(maxWidth: 340)
