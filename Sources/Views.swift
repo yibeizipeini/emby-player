@@ -1850,20 +1850,35 @@ struct DetailView: View {
         guard let target = playTarget, !mediaInfoLoading else { return }
         mediaInfoLoading = true
         defer { mediaInfoLoading = false }
-        if let full = try? await client.fetchFullItemDetail(id: target.Id) {
-            mediaInfoItem = full
-        } else if mediaInfoItem == nil,
-                  let full = try? await client.fetchItemDetail(id: target.Id) {
-            mediaInfoItem = full
+        // Every step is logged (2026-12-02: three blind attempts
+        // at this fetch all came back bare on his server — stop
+        // guessing, record what each endpoint actually returns;
+        // the closing PLog.error auto-uploads the log so the
+        // server's own answer can be read back).
+        func streamCount(_ sources: [EmbyMediaSource]?) -> Int {
+            (sources ?? []).reduce(0) { $0 + ($1.MediaStreams?.count ?? 0) }
         }
-        // Still no stream details anywhere: ask the playback-info
-        // endpoint, the one response the server must give in full.
-        let stillBare = !(mediaInfoSources ?? [])
-            .contains { !($0.MediaStreams ?? []).isEmpty }
-        if stillBare,
-           let sources = try? await client.fetchPlaybackSources(id: target.Id),
-           sources.contains(where: { !($0.MediaStreams ?? []).isEmpty }) {
-            mediaInfoFetchedSources = sources
+        PLog.add(.ui, "media info load target=\(target.Id) onHand sources=\(mediaInfoSources?.count ?? -1) streams=\(streamCount(mediaInfoSources))")
+        do {
+            let full = try await client.fetchFullItemDetail(id: target.Id)
+            mediaInfoItem = full
+            PLog.add(.ui, "media info full detail sources=\(full.MediaSources?.count ?? -1) streams=\(streamCount(full.MediaSources))")
+        } catch {
+            PLog.add(.ui, "media info full detail failed: \(error.localizedDescription)")
+        }
+        if streamCount(mediaInfoSources) == 0 {
+            do {
+                let sources = try await client.fetchPlaybackSources(id: target.Id)
+                PLog.add(.ui, "media info playbackinfo sources=\(sources.count) streams=\(streamCount(sources))")
+                if sources.contains(where: { !($0.MediaStreams ?? []).isEmpty }) {
+                    mediaInfoFetchedSources = sources
+                }
+            } catch {
+                PLog.add(.ui, "media info playbackinfo failed: \(error.localizedDescription)")
+            }
+        }
+        if streamCount(mediaInfoSources) == 0 {
+            PLog.error(.ui, "media info still bare target=\(target.Id)")
         }
     }
 
@@ -3213,7 +3228,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.79")
+                        Text("版本 2.80")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3512,7 +3527,6 @@ private struct SecretEditorSheet: View {
                         }
                         .padding(.top, 4)
                     }
-                    Spacer()
                 }
                 .padding()
             }
@@ -3531,6 +3545,6 @@ private struct SecretEditorSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.height(290)])
     }
 }

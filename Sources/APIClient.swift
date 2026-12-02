@@ -544,9 +544,14 @@ final class EmbyClient: ObservableObject {
             "MaxStreamingBitrate": 140_000_000,
         ])
         let req = makeRequest(path: path, method: "POST", body: body)
-        let (data, _) = try await URLSession.shared.data(for: req)
-        let resp = try JSONDecoder().decode(PlaybackInfoResponse.self, from: data)
-        return resp.MediaSources ?? []
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let snippet = String(data: data.prefix(300), encoding: .utf8) ?? ""
+            throw NSError(domain: "PlaybackInfo", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "http \(http.statusCode) \(snippet)"])
+        }
+        let decoded = try JSONDecoder().decode(PlaybackInfoResponse.self, from: data)
+        return decoded.MediaSources ?? []
     }
 
     // MARK: - Home rows
