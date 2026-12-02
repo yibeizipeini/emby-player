@@ -466,6 +466,22 @@ final class EmbyClient: ObservableObject {
         return result.Items
     }
 
+    /// Total episodes in one season of a series, for the Continue
+    /// Watching grid cards ("第8集 · 共12集", his ask 2026-12-02).
+    /// Cached per series+season on the client: a grid full of
+    /// cards from the same series shares one episodes fetch.
+    private var seasonTotalCache: [String: Int] = [:]
+
+    func fetchSeasonTotal(seriesId: String, season: Int) async -> Int? {
+        let key = "\(seriesId)|\(season)"
+        if let hit = seasonTotalCache[key] { return hit }
+        guard let eps = try? await fetchEpisodes(seriesId: seriesId) else { return nil }
+        let total = eps.filter { $0.ParentIndexNumber == season }.count
+        guard total > 0 else { return nil }
+        seasonTotalCache[key] = total
+        return total
+    }
+
     func fetchEpisodes(seriesId: String) async throws -> [EmbyItem] {
         let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=Overview&EnableUserData=true"
         let req = makeRequest(path: path)
@@ -598,6 +614,35 @@ final class EmbyClient: ObservableObject {
             s += "&MediaSourceId=\(msId)"
         }
         return URL(string: s)!
+    }
+
+    /// Detail-page prewarm (his pick, 2026-12-02): fetch the first
+    /// chunk of the item's direct stream and drop it. The point is
+    /// side effects, not the bytes — DNS resolution, the server's
+    /// stream endpoint opening the file, and the network path all
+    /// get hot while he is still reading the detail page, so the
+    /// real play tap skips that setup. Fire-and-forget: every
+    /// failure is silent, and the URL is computed from the same
+    /// item the player will receive, so it warms the exact stream
+    /// the player is about to request.
+    func prewarmStream(for item: EmbyItem) {
+        let url = directStreamURL(item)
+        Task.detached {
+            var req = URLRequest(url: url)
+            req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+            let t0 = Date()
+            do {
+                let (bytes, _) = try await URLSession.shared.bytes(for: req)
+                var got = 0
+                for try await _ in bytes {
+                    got += 1
+                    if got >= 65536 { break }
+                }
+                PLog.add(.player, "prewarm \(item.Id) \(got)B in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+            } catch {
+                PLog.add(.player, "prewarm \(item.Id) failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// Universal HLS stream: the server remuxes/transcodes to HLS so AVPlayer can play

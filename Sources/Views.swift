@@ -167,6 +167,14 @@ struct ItemDestination: View {
 
 // MARK: - Home (poster wall)
 
+/// 「查看全部」网格页的路径值：网格页必须和详情页同在一条路径
+/// 栈里，返回才能一层层退（详情 → 全部页 → 首页）。library 只带
+/// 库 id，进页后照旧用 fetchLatestInLibrary 现拉。
+enum HomeGridRoute: Hashable {
+    case resume(title: String, items: [EmbyItem])
+    case library(title: String, libraryId: String)
+}
+
 struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var resume: [EmbyItem] = []
@@ -185,8 +193,12 @@ struct HomeView: View {
     @State private var heroLoading = true
     // 首页导航统一走路径式：同类型同时注册 for: 与 item: 两种目的地
     // 时 item: 那套在他机上点了没反应（v2.43 轮播与继续观看实测），
-    // 改成往路径里 append，与海报行的值式链接共用一个目的地
-    @State private var homePath: [EmbyItem] = []
+    // 改成往路径里 append，与海报行的值式链接共用一个目的地。
+    // 路径必须是 NavigationPath 而不是 [EmbyItem]：「查看全部」页
+    // 也得作为路径值进栈（HomeGridRoute），否则从全部页点进详情
+    // 时 append 会把栈重建成 首页→详情、全部页被挤掉，返回直接
+    // 落到首页（他 2026-12-02 实报）。
+    @State private var homePath = NavigationPath()
     // 「继续观看」查看全部页卡上的 ▶ 直达播放（他 2026-12-01 选的
     // 优化 3）：点按钮不进详情、直接拉起播放器续播
     @State private var homePlayItem: EmbyItem?
@@ -216,6 +228,18 @@ struct HomeView: View {
             }
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
+            }
+            .navigationDestination(for: HomeGridRoute.self) { route in
+                switch route {
+                case .resume(let title, let items):
+                    WideGridView(title: title, items: items,
+                                 onSelect: { homePath.append($0) },
+                                 onPlay: { homePlayItem = $0 })
+                case .library(let title, let libraryId):
+                    PosterGridView(title: title,
+                                   loader: { try await client.fetchLatestInLibrary(parentId: libraryId, limit: 60) },
+                                   onSelect: { homePath.append($0) })
+                }
             }
 
             .toolbar(.hidden, for: .navigationBar)
@@ -365,9 +389,7 @@ struct HomeView: View {
             WideRow(title: "继续观看", items: resume, onPlay: { homePlayItem = $0 }) { homePath.append($0) }
         }
         ForEach(libraryRows, id: \.view.Id) { row in
-            PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name, onSelect: { homePath.append($0) }) {
-                try await client.fetchLatestInLibrary(parentId: row.view.Id, limit: 60)
-            }
+            PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name, libraryId: row.view.Id, onSelect: { homePath.append($0) })
         }
     }
 
@@ -606,9 +628,7 @@ struct WideRow: View {
                     .font(.title3).bold()
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
-                NavigationLink {
-                    WideGridView(title: title, items: items, onSelect: onSelect, onPlay: onPlay)
-                } label: {
+                NavigationLink(value: HomeGridRoute.resume(title: title, items: items)) {
                     Text("查看全部")
                         .font(.subheadline)
                         .foregroundColor(Color(UIColor.label).opacity(0.75))
@@ -644,6 +664,8 @@ struct WideCard: View {
     // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
     // TMDB 没有才退回服务器图
     @State private var tmdbImage: URL?
+    // 本季总集数（查看全部页的「共 N 集」）：按剧懒查、客户端缓存
+    @State private var seasonTotal: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -715,6 +737,10 @@ struct WideCard: View {
         .task(id: item.Id) {
             if item.type == "Episode" {
                 tmdbImage = await TMDBClient.shared.fetchEpisodeStillURL(for: item)
+                if fillsWidth, let sid = item.SeriesId,
+                   let season = item.ParentIndexNumber {
+                    seasonTotal = await client.fetchSeasonTotal(seriesId: sid, season: season)
+                }
             } else {
                 tmdbImage = await TMDBClient.shared.fetchBackdropURL(for: item, size: "w780")
             }
@@ -740,6 +766,9 @@ struct WideCard: View {
             if let s = item.ParentIndexNumber, let e = item.IndexNumber {
                 parts.append("第\(s)季第\(e)集")
             }
+            if fillsWidth, let total = seasonTotal {
+                parts.append("共\(total)集")
+            }
             if item.SeriesName != nil {
                 parts.append(item.Name)
             }
@@ -759,9 +788,12 @@ struct WideGridView: View {
     var onSelect: ((EmbyItem) -> Void)? = nil
     var onPlay: ((EmbyItem) -> Void)? = nil
 
-    // 双列（他 2026-12-01 选的优化 2）：一排两张、一屏看更多
-    private let columns = [GridItem(.flexible(), spacing: 14),
-                           GridItem(.flexible(), spacing: 14)]
+    // 双列（他 2026-12-01 选的优化 2）：一排两张、一屏看更多。
+    // alignment .top 必不可少（他 2026-12-02 截图报「上下错位」）：
+    // 网格默认把较矮的卡在行内垂直居中，左右标题行数不同时
+    // 两张卡的图顶就不齐；锁顶对齐后图顶永远一条线。
+    private let columns = [GridItem(.flexible(), spacing: 14, alignment: .top),
+                           GridItem(.flexible(), spacing: 14, alignment: .top)]
 
     var body: some View {
         ZStack {
@@ -785,10 +817,10 @@ struct PosterRow: View {
     let title: String
     let items: [EmbyItem]
     let gridTitle: String
+    let libraryId: String
     // 点卡走点按手势 + 状态驱动导航（与 WideRow 同款）：NavigationLink
     // 在滚动容器里多次实测点不动（v2.42 起的老毛病），不再用链接
     var onSelect: ((EmbyItem) -> Void)? = nil
-    let loader: () async throws -> [EmbyItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -797,9 +829,7 @@ struct PosterRow: View {
                     .font(.title3).bold()
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
-                NavigationLink {
-                    PosterGridView(title: gridTitle, loader: loader, onSelect: onSelect)
-                } label: {
+                NavigationLink(value: HomeGridRoute.library(title: gridTitle, libraryId: libraryId)) {
                     Text("查看全部")
                         .font(.subheadline)
                         .foregroundColor(Color(UIColor.label).opacity(0.75))
@@ -1167,6 +1197,12 @@ struct DetailView: View {
             StillViewer(urls: target.urls, startIndex: target.index)
         }
         .task { await load() }
+        // Prewarm the play target's stream once it is known (and
+        // again if it changes, e.g. the resume episode resolves
+        // after the episode list lands): see prewarmStream.
+        .task(id: playTarget?.Id) {
+            if let target = playTarget { client.prewarmStream(for: target) }
+        }
         // Long-press actions on episode cards (mark watched / clear
         // resume) post this; refresh the episode strip in place.
         .onReceive(NotificationCenter.default.publisher(for: .userDataDidChange)) { note in
@@ -2731,7 +2767,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.70")
+                        Text("版本 2.71")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

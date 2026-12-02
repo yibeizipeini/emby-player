@@ -454,6 +454,12 @@ public final class MPVPlayerViewController: UIViewController {
         checkError(mpv_set_option_string(mpv, "cache", "yes"))
         checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "\(cacheMB)MiB"))
         checkError(mpv_set_option_string(mpv, "demuxer-max-back-bytes", "\(max(50, cacheMB / 2))MiB"))
+        // Prefetch the appended next episode into this instance's
+        // own demuxer cache (his ask, 2026-12-02): the only cache a
+        // later file can actually reuse is this player's, so the
+        // next episode is queued on the playlist and mpv buffers
+        // its opening while the current episode finishes.
+        checkError(mpv_set_option_string(mpv, "prefetch-playlist", "yes"))
 
         checkError(mpv_initialize(mpv))
 
@@ -584,7 +590,16 @@ public final class MPVPlayerViewController: UIViewController {
         } else {
             setPropertyString("start", "none")
         }
+        command("playlist-clear")
         command("loadfile", args: [url.absoluteString, "replace"])
+    }
+
+    /// Queue a file behind the current one; with prefetch-playlist
+    /// mpv buffers its opening into the demuxer cache before the
+    /// current file ends, and advances into it at EOF.
+    func appendPlaylist(_ url: URL) {
+        guard mpv != nil else { return }
+        command("loadfile", args: [url.absoluteString, "append"])
     }
 
     func setPause(_ paused: Bool) {
@@ -852,6 +867,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     private(set) var currentBytesRead: Int64 = 0
 
     private var fileLoaded = false
+    private(set) var prefetchedURL: URL?
     private var didAutoPickSubtitle = false
     private var pauseFlag = false
     private var cacheFlag = false
@@ -871,8 +887,43 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         viewController.playStartTime = options.startPlayTime
     }
 
+    /// Arm the next episode's preload: queue it on mpv's playlist
+    /// so its opening is buffered before this file ends. One-shot
+    /// per URL; app-driven switches clear the queue again (the
+    /// replace path in loadFile runs playlist-clear first).
+    public func prefetchNext(url: URL) {
+        guard prefetchedURL != url else { return }
+        prefetchedURL = url
+        viewController.appendPlaylist(url)
+        PLog.add(.player, "prefetch next armed")
+    }
+
     @MainActor
     public func set(url: URL, options: MPVOptions) {
+        // Adopt, don't reload: mpv already advanced into this file
+        // through the prefetched playlist entry, so it is playing
+        // (or loading) with its opening buffered. A replace-load
+        // here would throw that away and restart cold. Only for
+        // from-the-start files — a resume position still takes the
+        // normal load path so the start offset is honoured.
+        if options.startPlayTime < 1,
+           prefetchedURL == url,
+           viewController.getString("path") == url.absoluteString {
+            self.url = url
+            self.options = options
+            fileLoaded = true
+            didAutoPickSubtitle = false
+            endedFlag = false
+            failedFlag = false
+            cachedTracks = []
+            coordinator?.subtitleModel.updateInfos([], selectedID: nil)
+            prefetchedURL = nil
+            state = .preparing
+            recomputeState()
+            PLog.add(.player, "adopted prefetched file, no reload")
+            return
+        }
+        prefetchedURL = nil
         self.url = url
         self.options = options
         fileLoaded = false

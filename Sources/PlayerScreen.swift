@@ -1661,6 +1661,14 @@ struct PlayerScreen: View {
               let idx = episodes.firstIndex(where: { $0.Id == forId }),
               idx + 1 < episodes.count else { return }
         upNextItem = episodes[idx + 1]
+        // Preload the next episode into the player's own cache and
+        // say so once (his ask, 2026-12-02; the wording is ours):
+        // when this episode ends, playback steps straight into the
+        // buffered opening instead of a cold start.
+        if let next = upNextItem {
+            coordinator.playerLayer?.prefetchNext(url: client.directStreamURL(next))
+            showSkipToast("下一集已预加载")
+        }
     }
 
     private func autoPlayNext() {
