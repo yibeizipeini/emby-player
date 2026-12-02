@@ -1178,7 +1178,7 @@ struct DetailView: View {
                 if episodes[idx].UserData == nil {
                     episodes[idx].UserData = EmbyItem.ItemUserData(
                         PlaybackPositionTicks: nil, Played: nil, PlayedPercentage: nil,
-                        IsFavorite: nil, LastPlayedDate: nil)
+                        IsFavorite: nil, PlayCount: nil, LastPlayedDate: nil)
                 }
                 switch action {
                 case "played": episodes[idx].UserData?.Played = true
