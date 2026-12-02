@@ -236,6 +236,8 @@ struct PlayerScreen: View {
     @State private var isSeeking = false
     @State private var showControls = true
     @State private var systemVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var volumeObservation: NSKeyValueObservation?
+    @State private var volumeHudGen = 0
     @State private var showOverview = false
     @State private var currentItem: EmbyItem
     @State private var showEpisodes = false
@@ -584,6 +586,7 @@ struct PlayerScreen: View {
             setupReporting()
             refreshBadges(for: currentItem)
             systemVolume = AVAudioSession.sharedInstance().outputVolume
+            startVolumeObservation()
             applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
@@ -600,6 +603,7 @@ struct PlayerScreen: View {
         .onReceive(statusTimer) { _ in refreshStatus() }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            volumeObservation = nil
             reportStopped()
             AppOrientation.set(.portrait, rotateTo: .portrait)
         }
@@ -1512,12 +1516,13 @@ struct PlayerScreen: View {
     }
 
     private func selectSubtitle(_ info: any MPVSubtitleInfo) {
+        // 只走模型这一条路（磊哥 2026-12-02 说切换字幕卡顿）：
+        // 以前赋值完又多调一次 player.select，等于把 sid 写两遍、
+        // 字幕管线拆建两轮，切换时就顿一下。模型的 didSet 里
+        // isEnabled 已经把 sid 设到位了。
         coordinator.subtitleModel.selectedSubtitleInfo = info
         selectedSubID = info.subtitleID
         PLog.add(.tracks, "subtitle selected name=\(info.name) isTrack=\(info is MPVPlayerTrack)")
-        if let track = info as? MPVPlayerTrack {
-            coordinator.playerLayer?.player.select(track: track)
-        }
         pokeControls()
     }
 
@@ -2047,7 +2052,14 @@ struct PlayerScreen: View {
                 } else if dragKind == 2 {
                     let value = min(max(dragStartLevel + CGFloat(-dy) / 250, 0), 1)
                     gestureLevelValue = value
-                    gestureLevelIcon = dragIsBrightness ? "sun.max.fill" : "speaker.wave.2.fill"
+                    // 图标跟着大小变（他 2026-12-02 问的）：与实体
+                    // 音量键胶囊同款分档——音量静音/小/大三档，
+                    // 亮度小/大两档
+                    if dragIsBrightness {
+                        gestureLevelIcon = value < 0.5 ? "sun.min.fill" : "sun.max.fill"
+                    } else {
+                        gestureLevelIcon = value <= 0.001 ? "speaker.fill" : (value < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+                    }
                     if dragIsBrightness {
                         UIScreen.main.brightness = value
                     } else {
@@ -2068,6 +2080,31 @@ struct PlayerScreen: View {
     }
 
     // MARK: - Controls plumbing
+
+    /// Hardware volume buttons change the system volume with no
+    /// on-screen feedback at all (the hidden MPVolumeView bridge
+    /// suppresses the iOS HUD) — his 2026-12-02 report. Watch
+    /// outputVolume while the player is open and light up the
+    /// same centre capsule the side-swipe gesture uses, for about
+    /// a second per press; rapid presses extend it.
+    private func startVolumeObservation() {
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { _, change in
+            guard let v = change.newValue else { return }
+            Task { @MainActor in
+                systemVolume = v
+                // The side-swipe gesture drives this HUD itself.
+                if dragKind == 2 { return }
+                gestureLevelValue = CGFloat(v)
+                gestureLevelIcon = v <= 0.001 ? "speaker.fill" : (v < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+                volumeHudGen += 1
+                let gen = volumeHudGen
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if volumeHudGen == gen, dragKind != 2 {
+                    gestureLevelIcon = nil
+                }
+            }
+        }
+    }
 
     private func skipButton(icon: String, seconds: Double) -> some View {
         Button {

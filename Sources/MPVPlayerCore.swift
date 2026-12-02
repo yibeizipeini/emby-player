@@ -118,9 +118,17 @@ public final class MPVSubtitleModel: ObservableObject {
 
     /// Selection changes drive the engine through the track's
     /// isEnabled setter, exactly like the old subtitle model did.
+    /// Track-to-track switches go straight to the new sid in ONE
+    /// property write: the old flow first wrote sid=no (tearing
+    /// the subtitle pipeline down) and then sid=new (building it
+    /// back up), which hitched visibly on every switch (his
+    /// 2026-12-02 report). The disable-first path stays for
+    /// switches to nil or to a non-mpv (external) subtitle, where
+    /// the old mpv track really must be turned off.
     public var selectedSubtitleInfo: (any MPVSubtitleInfo)? {
         didSet {
-            if let oldValue, oldValue.subtitleID != selectedSubtitleInfo?.subtitleID {
+            if let oldValue, oldValue.subtitleID != selectedSubtitleInfo?.subtitleID,
+               !(selectedSubtitleInfo is MPVPlayerTrack) {
                 oldValue.isEnabled = false
             }
             selectedSubtitleInfo?.isEnabled = true
@@ -730,8 +738,15 @@ public final class MPVPlayerViewController: UIViewController {
         shuttingDown = true
         mpv_set_wakeup_callback(handle, nil, nil)
         // Destroy on the event queue so a readEvents pass can never be
-        // inside mpv_wait_event while the handle goes away.
-        eventQueue.sync {
+        // inside mpv_wait_event while the handle goes away. Async,
+        // not sync (2026-12-02): shutdown runs on the main thread
+        // while the player cover is dismissing, and waiting for the
+        // event queue plus the destroy (network stream + 500MB
+        // cache teardown) visibly hitched the dismissal. Nothing
+        // uses the handle afterwards — the layer drops it either
+        // way, and the serial queue still orders the destroy
+        // behind any in-flight event pass.
+        eventQueue.async {
             self.mpv = nil
             mpv_terminate_destroy(handle)
         }

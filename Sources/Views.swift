@@ -2200,16 +2200,35 @@ struct DetailView: View {
     private func rearmPrecacheIfNeeded() {
         guard precache.coordinator.playerLayer == nil,
               precache.targetId != nil else { return }
+        // Re-arm IMMEDIATELY with the data already on hand (his
+        // 2026-12-02 report: leaving the player and coming back
+        // stutters). The old flow refreshed from the slow server
+        // first, so for seconds after exit no precache was loading
+        // at all and a quick re-entry started completely cold.
+        // The in-memory target is the same episode; its resume
+        // point is stale by what he just watched, but the entry
+        // seek corrects that — buffering starts now either way.
+        let armedId = precacheTarget?.Id
+        precache = PrecacheBox()
+        precache.targetId = armedId
+        precacheGen += 1
+        if let t = precacheTarget { client.prewarmStream(for: t) }
+        // Refresh quietly afterwards; re-arm a second time only
+        // if the target actually changed (finished the episode ->
+        // next one becomes the target). Never restart an instance
+        // that is already loading the right file.
         Task {
             if isSeries {
                 episodes = await fetchEpisodesIfSeries(current)
             } else if let d = try? await client.fetchItemDetail(id: current.Id) {
                 detail = d
             }
-            precache = PrecacheBox()
-            precache.targetId = precacheTarget?.Id
-            precacheGen += 1
-            if let t = precacheTarget { client.prewarmStream(for: t) }
+            if precacheTarget?.Id != armedId {
+                precache = PrecacheBox()
+                precache.targetId = precacheTarget?.Id
+                precacheGen += 1
+                if let t = precacheTarget { client.prewarmStream(for: t) }
+            }
         }
     }
 
@@ -3798,7 +3817,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.81")
+                        Text("版本 2.82")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
