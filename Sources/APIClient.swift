@@ -684,7 +684,12 @@ final class EmbyClient: ObservableObject {
     }
 
     func fetchEpisodes(seriesId: String) async throws -> [EmbyItem] {
-        let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=Overview&EnableUserData=true"
+        // MediaSources+Path ride along so episode playback can
+        // take the direct-link path (v2.93 shipped the check but
+        // episodes arrived source-less with Fields=Overview and
+        // silently fell back to the relay — his 《鱿鱼游戏》 play
+        // test 2026-12-03 18:01).
+        let path = "/Shows/\(seriesId)/Episodes?UserId=\(userId)&Fields=Overview,MediaSources,Path&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
@@ -758,7 +763,17 @@ final class EmbyClient: ObservableObject {
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
-        let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&Fields=Overview&EnableUserData=true&Recursive=true"
+        let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&Fields=Overview,MediaSources,Path&EnableUserData=true&Recursive=true"
+        let req = makeRequest(path: path)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+    }
+
+    /// 首页「我的收藏」行（他 2026-12-03 要求新增）：服务器上标了
+    /// 收藏的电影与剧集。MediaSources+Path 一并带上，收藏行点进
+    /// 详情再播、或日后直达播放都不断链。
+    func fetchFavorites() async throws -> [EmbyItem] {
+        let path = "/Users/\(userId)/Items?Recursive=true&Filters=IsFavorite&IncludeItemTypes=Movie,Series&Fields=Overview,MediaSources,Path&SortBy=SortName&SortOrder=Ascending&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items

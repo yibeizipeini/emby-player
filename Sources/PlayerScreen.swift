@@ -321,6 +321,12 @@ struct PlayerScreen: View {
     @State private var controlsGeneration = 0
     @State private var lastPokeAt = Date.distantPast
     @State private var rate: Float = 1.0
+    // 长按临时 2 倍速（他 2026-12-03 选的新功能 3）：按住手势层
+    // 超过 0.35 秒进入 2×、松手恢复原速；boostPrevRate 记进入
+    // 前的倍速，lastBoostEndAt 供单击吞掉松手那一下的误触
+    @State private var boostHeld = false
+    @State private var boostPrevRate: Float = 1.0
+    @State private var lastBoostEndAt = Date.distantPast
     @State private var audioTracks: [MPVPlayerTrack] = []
     @State private var subtitleTracks: [MPVPlayerTrack] = []
     @State private var subtitleInfos: [any MPVSubtitleInfo] = []
@@ -418,16 +424,40 @@ struct PlayerScreen: View {
                 .contentShape(Rectangle())
                 .modifier(PlayerTapGestures(
                     doubleTapEnabled: gestureDoubleTap,
-                    onSingle: { PLog.add(.gesture, "tap reached gesture layer"); toggleControls() },
+                    onSingle: {
+                        // 长按加速松手的那一下抬指别顺带把控制层
+                        // 切换了（长按结束 0.35 秒内的单击吞掉）
+                        if boostHeld || Date().timeIntervalSince(lastBoostEndAt) < 0.35 {
+                            PLog.add(.gesture, "tap swallowed after boost")
+                            return
+                        }
+                        PLog.add(.gesture, "tap reached gesture layer"); toggleControls()
+                    },
                     onDouble: { loc in doubleTapSeek(location: loc) }
                 ))
                 .gesture(playerDragGesture)
+                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 14, pressing: { pressing in
+                    if pressing { beginBoost() } else { endBoost() }
+                }, perform: {})
                 .ignoresSafeArea()
             SubtitleOverlay(model: coordinator.subtitleModel,
                             bottomPadding: (showControls || !isPlaying) ? 106 : 28)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.25), value: showControls)
             VStack(spacing: 8) {
+            if boostHeld {
+                HStack(spacing: 6) {
+                    Image(systemName: "forward.fill")
+                        .font(.subheadline)
+                    Text("2×")
+                        .font(.headline).bold().monospacedDigit()
+                        .lineLimit(1)
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.clear, in: Capsule())
+            }
             if let t = gestureSeekTarget {
                 HStack(spacing: 7) {
                     Image(systemName: "forward.fill")
@@ -869,6 +899,27 @@ struct PlayerScreen: View {
     }
 
     private let rateSteps: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    /// 长按临时 2 倍速的进出：直接写倍速、不 pokeControls
+    /// （加速时不该把控制层弹出来）；暂停中不进，播放中途暂停
+    /// 由 isPlaying 变化处兜底退出
+    private func beginBoost() {
+        guard isPlaying, !boostHeld else { return }
+        boostPrevRate = rate
+        boostHeld = true
+        rate = 2.0
+        coordinator.playerLayer?.player.playbackRate = 2.0
+        PLog.add(.gesture, "long press boost on (was \(boostPrevRate))")
+    }
+
+    private func endBoost() {
+        guard boostHeld else { return }
+        boostHeld = false
+        lastBoostEndAt = Date()
+        rate = boostPrevRate
+        coordinator.playerLayer?.player.playbackRate = boostPrevRate
+        PLog.add(.gesture, "long press boost off")
+    }
 
     private func setRate(_ r: Double) {
         if Float(r) != rate {

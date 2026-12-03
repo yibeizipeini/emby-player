@@ -191,11 +191,13 @@ struct ItemDestination: View {
 enum HomeGridRoute: Hashable {
     case resume(title: String, items: [EmbyItem])
     case library(title: String, libraryId: String)
+    case favorites(title: String, items: [EmbyItem])
 }
 
 struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var resume: [EmbyItem] = []
+    @State private var favorites: [EmbyItem] = []
     @State private var latest: [EmbyItem] = []
     // 首页分区改用服务器自己的分类（媒体库）名与顺序（他 2026-11-30 要求），
     // 不再用写死的「最新电影 / 最新剧集 / 热门推荐」
@@ -254,6 +256,10 @@ struct HomeView: View {
             .navigationDestination(for: HomeGridRoute.self) { route in
                 switch route {
                 case .resume(let title, let items):
+                    WideGridView(title: title, items: items,
+                                 onSelect: { homePath.append($0) },
+                                 onPlay: { homePlayItem = $0 })
+                case .favorites(let title, let items):
                     WideGridView(title: title, items: items,
                                  onSelect: { homePath.append($0) },
                                  onPlay: { homePlayItem = $0 })
@@ -410,6 +416,11 @@ struct HomeView: View {
         if !resume.isEmpty {
             WideRow(title: "继续观看", items: resume, onPlay: { homePlayItem = $0 }) { homePath.append($0) }
         }
+        if !favorites.isEmpty {
+            PosterRow(title: "我的收藏", items: favorites, gridTitle: "我的收藏", libraryId: "",
+                      gridRoute: .favorites(title: "我的收藏", items: favorites),
+                      onSelect: { homePath.append($0) })
+        }
         ForEach(libraryRows, id: \.view.Id) { row in
             PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name, libraryId: row.view.Id, onSelect: { homePath.append($0) })
         }
@@ -436,6 +447,8 @@ struct HomeView: View {
         }
         do { resume = try await client.fetchResume() }
         catch { resume = []; note("resume", error) }
+        do { favorites = try await client.fetchFavorites() }
+        catch { favorites = []; note("favorites", error) }
         do { latest = try await client.fetchLatest(types: "Movie,Series") }
         catch { latest = []; note("latest", error) }
         // 轮播备图与分类行并行（原来串行：分类行要等轮播把 TMDB
@@ -458,7 +471,7 @@ struct HomeView: View {
         await heroTask.value
         // 轮播出了图也算加载成功（随机接口比列表接口晚通时，旧判
         // 定会误报「加载失败」把红字挂在轮播上方，2026-12-01 实拍）
-        if resume.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
+        if resume.isEmpty && favorites.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
             errorText = "加载失败或媒体库为空"
             PLog.error(.ui, "home load failed: \(failures.isEmpty ? "all sources empty without error" : failures.joined(separator: "; "))")
         } else {
@@ -929,6 +942,9 @@ struct PosterRow: View {
     let items: [EmbyItem]
     let gridTitle: String
     let libraryId: String
+    // 非媒体库的行（如「我的收藏」）自带「查看全部」路由时用它，
+    // 缺省走媒体库路由
+    var gridRoute: HomeGridRoute? = nil
     // 点卡走点按手势 + 状态驱动导航（与 WideRow 同款）：NavigationLink
     // 在滚动容器里多次实测点不动（v2.42 起的老毛病），不再用链接
     var onSelect: ((EmbyItem) -> Void)? = nil
@@ -940,7 +956,7 @@ struct PosterRow: View {
                     .font(.title3).bold()
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
-                NavigationLink(value: HomeGridRoute.library(title: gridTitle, libraryId: libraryId)) {
+                NavigationLink(value: gridRoute ?? HomeGridRoute.library(title: gridTitle, libraryId: libraryId)) {
                     Text("查看全部")
                         .font(.subheadline)
                         .foregroundColor(Color(UIColor.label).opacity(0.75))
@@ -1853,6 +1869,8 @@ struct DetailView: View {
         Task {
             do {
                 try await client.setFavorite(itemId: targetId, favorite: newValue)
+                // 让首页「我的收藏」行跟着变（普通帖触发首页重拉）
+                NotificationCenter.default.post(name: .userDataDidChange, object: nil)
             } catch {
                 isFavorite = !newValue
             }
@@ -3845,7 +3863,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.93")
+                        Text("版本 2.94")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
