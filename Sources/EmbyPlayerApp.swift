@@ -35,9 +35,40 @@ struct EmbyPlayerApp: App {
     }
 }
 
+/// Global capsule notifications for actions that don't belong to
+/// one screen — the long-press marking actions (标记已观看 /
+/// 清除播放进度 / 移出继续观看 / 标记已观看到这集) report their
+/// real server result here (he asked 2026-12-03 22:37: marking
+/// needs success/failure capsules, clearing progress the same).
+/// Before this, those actions used try? and failed silently.
+/// Style matches the per-screen toasts: green check, red X
+/// (his colour rule 2026-12-03), auto-hide after 2 seconds.
+/// show() is callable from any context; it hops to the main
+/// queue itself.
+final class ToastCenter: ObservableObject {
+    static let shared = ToastCenter()
+    @Published var text: String?
+    @Published var ok = true
+    private var generation = 0
+
+    func show(_ text: String, ok: Bool = true) {
+        DispatchQueue.main.async {
+            self.ok = ok
+            withAnimation(.easeOut(duration: 0.25)) { self.text = text }
+            self.generation += 1
+            let gen = self.generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                guard self.generation == gen else { return }
+                withAnimation(.easeOut(duration: 0.25)) { self.text = nil }
+            }
+        }
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
+    @StateObject private var toastCenter = ToastCenter.shared
 
     private var colorScheme: ColorScheme? {
         switch appearanceMode {
@@ -56,6 +87,22 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(colorScheme)
+        .overlay(alignment: .top) {
+            if let text = toastCenter.text {
+                HStack(spacing: 6) {
+                    Image(systemName: toastCenter.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(toastCenter.ok ? .green : .red)
+                    Text(text)
+                        .font(.subheadline).bold()
+                }
+                .foregroundColor(Color(UIColor.label))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
     }
 }
 

@@ -1258,9 +1258,11 @@ extension View {
     /// .userDataDidChange so lists refresh.
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient, oneWayWatched: Bool = false,
                           detailStyle: Bool = false, priorEpisodeIds: [String] = [],
+                          followingPlayedIds: [String] = [],
                           onViewDetail: (() -> Void)? = nil) -> some View {
         self.modifier(ItemUserDataMenu(item: item, client: client, oneWayWatched: oneWayWatched,
                                        detailStyle: detailStyle, priorEpisodeIds: priorEpisodeIds,
+                                       followingPlayedIds: followingPlayedIds,
                                        onViewDetail: onViewDetail))
     }
 }
@@ -1291,6 +1293,10 @@ private struct ItemUserDataMenu: ViewModifier {
     /// 本集之前同季各集的 Id（不含本集）；非空才显示
     /// 「标记已观看到这集」
     var priorEpisodeIds: [String] = []
+    /// 本集之后同季、当前已标已看的各集 Id：「标记已观看
+    /// 到这集」的精确口径（他 2026-12-03 22:44 定的）下，
+    /// 这批要一并改回未看，让「看到这集」就是停在这集
+    var followingPlayedIds: [String] = []
     /// 首页继续观看卡专用（他 2026-12-03 21:18 加的、22:19
     /// 改位置）：非空时菜单在「标记已观看」下面出「查看详情」，
     /// 点了走宿主给的导航回调
@@ -1320,8 +1326,16 @@ private struct ItemUserDataMenu: ViewModifier {
                                 userInfo: ["itemId": item.Id, "action": "clearProgress"])
                         }
                         Task {
-                            try? await client.setPlayed(itemId: item.Id, played: true)
-                            if clear { try? await client.clearProgress(itemId: item.Id) }
+                            // 结果要出胶囊（他 2026-12-03 22:37
+                            // 定的）：成功绿勾、失败红叉，不再 try?
+                            // 闷声失败
+                            do {
+                                try await client.setPlayed(itemId: item.Id, played: true)
+                                if clear { try await client.clearProgress(itemId: item.Id) }
+                                ToastCenter.shared.show("已标记已观看")
+                            } catch {
+                                ToastCenter.shared.show("标记失败", ok: false)
+                            }
                             NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                         }
                     } label: {
@@ -1347,8 +1361,13 @@ private struct ItemUserDataMenu: ViewModifier {
                         userInfo: ["itemId": item.Id, "action": "clearProgress"])
                 }
                 Task {
-                    try? await client.setPlayed(itemId: item.Id, played: target)
-                    if clear { try? await client.clearProgress(itemId: item.Id) }
+                    do {
+                        try await client.setPlayed(itemId: item.Id, played: target)
+                        if clear { try await client.clearProgress(itemId: item.Id) }
+                        ToastCenter.shared.show(target ? "已标记已看" : "已标记未看")
+                    } catch {
+                        ToastCenter.shared.show("标记失败", ok: false)
+                    }
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                 }
             } label: {
@@ -1374,7 +1393,15 @@ private struct ItemUserDataMenu: ViewModifier {
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                         userInfo: ["itemId": item.Id, "action": "clearProgress"])
                     Task {
-                        try? await client.clearProgress(itemId: item.Id)
+                        // 和标记一样出成功/失败胶囊（他
+                        // 2026-12-03 22:38 补的：「清除播放进度
+                        // 也是一样的」）
+                        do {
+                            try await client.clearProgress(itemId: item.Id)
+                            ToastCenter.shared.show("已清除播放进度")
+                        } catch {
+                            ToastCenter.shared.show("清除失败", ok: false)
+                        }
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                     }
                 } label: {
@@ -1386,7 +1413,12 @@ private struct ItemUserDataMenu: ViewModifier {
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                         userInfo: ["itemId": item.Id, "action": "clearResume"])
                     Task {
-                        try? await client.clearResume(itemId: item.Id)
+                        do {
+                            try await client.clearResume(itemId: item.Id)
+                            ToastCenter.shared.show("已移出继续观看")
+                        } catch {
+                            ToastCenter.shared.show("移出失败", ok: false)
+                        }
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                     }
                 } label: {
@@ -1398,18 +1430,33 @@ private struct ItemUserDataMenu: ViewModifier {
                 // 第 1 集前面没有集数可带，这一项置灰不可点，
                 // 不再整项隐藏
                 Button {
-                    // 本集连同之前同季各集一起标已看：先逐集发
-                    // 乐观更新（详情页就地打勾），再逐集写服务器，
-                    // 最后发一次无参通知整页对账重拉
+                    // 精确口径（他 2026-12-03 22:44 选的）：标到
+                    // 这集 = 停在这集。本集连同之前同季各集标
+                    // 已看；本集之后同季、当前已标已看的各集
+                    // 改回未看（标未看方向不动进度，老规矩）。
+                    // 先逐集发乐观更新（详情页就地打勾/去勾），
+                    // 再逐集写服务器，最后发一次无参通知整页
+                    // 对账重拉
                     let ids = priorEpisodeIds + [item.Id]
                     for id in ids {
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                             userInfo: ["itemId": id, "action": "played"])
                     }
+                    for id in followingPlayedIds {
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                            userInfo: ["itemId": id, "action": "unplayed"])
+                    }
                     Task {
+                        var failed = false
                         for id in ids {
-                            try? await client.setPlayed(itemId: id, played: true)
+                            do { try await client.setPlayed(itemId: id, played: true) }
+                            catch { failed = true }
                         }
+                        for id in followingPlayedIds {
+                            do { try await client.setPlayed(itemId: id, played: false) }
+                            catch { failed = true }
+                        }
+                        ToastCenter.shared.show(failed ? "标记失败" : "已标记已观看到这集", ok: !failed)
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                     }
                 } label: {
@@ -2121,10 +2168,14 @@ struct DetailView: View {
         Task {
             do {
                 try await client.setFavorite(itemId: targetId, favorite: newValue)
+                // 详情页这对按钮也出成功/失败胶囊（他
+                // 2026-12-03 22:44 说的「加上」）
+                ToastCenter.shared.show(newValue ? "已收藏" : "已取消收藏")
                 // 让首页「我的收藏」行跟着变（普通帖触发首页重拉）
                 NotificationCenter.default.post(name: .userDataDidChange, object: nil)
             } catch {
                 isFavorite = !newValue
+                ToastCenter.shared.show("收藏失败", ok: false)
             }
         }
     }
@@ -2135,6 +2186,9 @@ struct DetailView: View {
         guard let w = tmdbWork else { return }
         localFavorite.toggle()
         LocalMarks.set(w, favorite: localFavorite)
+        // 本地标记是即时写本机、不会失败，但和服务器版保持
+        // 一致：点了就有胶囊反馈（他 2026-12-03 22:44）
+        ToastCenter.shared.show(localFavorite ? "已收藏" : "已取消收藏")
         NotificationCenter.default.post(name: .userDataDidChange, object: nil)
     }
 
@@ -2142,6 +2196,7 @@ struct DetailView: View {
         guard let w = tmdbWork else { return }
         localWatched.toggle()
         LocalMarks.set(w, watched: localWatched)
+        ToastCenter.shared.show(localWatched ? "已标记已观看" : "已标记未看")
     }
 
     private func togglePlayed() {
@@ -2151,8 +2206,10 @@ struct DetailView: View {
         Task {
             do {
                 try await client.setPlayed(itemId: targetId, played: newValue)
+                ToastCenter.shared.show(newValue ? "已标记已观看" : "已标记未看")
             } catch {
                 isPlayed = !newValue
+                ToastCenter.shared.show("标记失败", ok: false)
             }
         }
     }
@@ -2628,6 +2685,17 @@ struct DetailView: View {
         return shownEpisodes.filter { ($0.IndexNumber ?? Int.max) < n }.map { $0.Id }
     }
 
+    /// Ids of the same-season episodes AFTER `ep` that are
+    /// currently marked watched —「标记已观看到这集」改成精确
+    /// 口径后要改回未看的那批（他 2026-12-03 22:44 选的：标到
+    /// 这集就是停在这集，后面已标的退回未看）。没标已看的
+    /// 后续集（含看到一半的）不碰，进度更不动（标未看方向
+    /// 不动进度的老规矩）。
+    private func followingPlayedIds(of ep: EmbyItem) -> [String] {
+        guard let n = ep.IndexNumber else { return [] }
+        return shownEpisodes.filter { ($0.IndexNumber ?? Int.min) > n && $0.UserData?.Played == true }.map { $0.Id }
+    }
+
     /// One-shot per detail load: slide the episode strip so the
     /// episode that will play sits at its leading edge (he
     /// 2026-12-01: entering the page should jump straight to the
@@ -2767,7 +2835,8 @@ struct DetailView: View {
                                 Button {
                                     playItem = ep
                                 } label: {
-                                    EpisodeCard(episode: ep, priorEpisodeIds: priorEpisodeIds(of: ep))
+                                    EpisodeCard(episode: ep, priorEpisodeIds: priorEpisodeIds(of: ep),
+                                                followingPlayedIds: followingPlayedIds(of: ep))
                                 }
                                 .buttonStyle(.plain)
                                 .id(ep.Id)
@@ -3387,6 +3456,9 @@ struct EpisodeCard: View {
     /// 本集之前同季各集的 Id（详情页传入），给长按菜单的
     /// 「标记已观看到这集」用；默认空 = 不显示该项
     var priorEpisodeIds: [String] = []
+    /// 本集之后同季、当前已标已看的各集 Id（详情页传入）：
+    /// 「标记已观看到这集」的精确口径要把这批改回未看
+    var followingPlayedIds: [String] = []
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
@@ -3442,7 +3514,8 @@ struct EpisodeCard: View {
                 }
             }
             .itemUserDataMenu(item: episode, client: client, oneWayWatched: true,
-                              detailStyle: true, priorEpisodeIds: priorEpisodeIds)
+                              detailStyle: true, priorEpisodeIds: priorEpisodeIds,
+                              followingPlayedIds: followingPlayedIds)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.caption).bold()
@@ -4212,7 +4285,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.99")
+                        Text("版本 2.100")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
