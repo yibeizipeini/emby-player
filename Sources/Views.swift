@@ -709,7 +709,12 @@ struct WideRow: View {
                         // 图同病，改点按手势 + 首页状态驱动导航，不再用链接
                         WideCard(item: item, onViewDetail: onSelect)
                             .contentShape(Rectangle())
-                            .onTapGesture { onSelect?(item) }
+                            // 继续观看点海报直接进播放器播放，不再
+                            // 先进详情页（磊哥 2026-12-03 22:22 定的）；
+                            // 详情页改走长按菜单里的「查看详情」
+                            .onTapGesture {
+                                if let onPlay { onPlay(item) } else { onSelect?(item) }
+                            }
                     }
                 }
                 .padding(.horizontal)
@@ -727,7 +732,8 @@ struct WideCard: View {
     var fillsWidth: Bool = false
     // 全部页卡上的 ▶ 直达续播（行内不用）
     var onPlay: ((EmbyItem) -> Void)? = nil
-    // 长按菜单「查看详情」的去向（宿主给的导航回调，与点卡同路）
+    // 长按菜单「查看详情」的去向（宿主给的导航回调；点卡本身
+    // 已改成直接播放，详情页就走这一项，2026-12-03 22:22 起）
     var onViewDetail: ((EmbyItem) -> Void)? = nil
     // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
     // TMDB 没有才退回服务器图
@@ -935,7 +941,11 @@ struct WideGridView: View {
                     ForEach(items) { item in
                         WideCard(item: item, fillsWidth: true, onPlay: onPlay, onViewDetail: onSelect)
                             .contentShape(Rectangle())
-                            .onTapGesture { onSelect?(item) }
+                            // 与首页行同规矩：点海报直接播放，
+                            // 详情走长按菜单「查看详情」
+                            .onTapGesture {
+                                if let onPlay { onPlay(item) } else { onSelect?(item) }
+                            }
                     }
                 }
                 .padding()
@@ -1281,8 +1291,9 @@ private struct ItemUserDataMenu: ViewModifier {
     /// 本集之前同季各集的 Id（不含本集）；非空才显示
     /// 「标记已观看到这集」
     var priorEpisodeIds: [String] = []
-    /// 首页继续观看卡专用（他 2026-12-03 21:18 加的）：非空时
-    /// 菜单第一项出「查看详情」，点了走宿主给的导航回调
+    /// 首页继续观看卡专用（他 2026-12-03 21:18 加的、22:19
+    /// 改位置）：非空时菜单在「标记已观看」下面出「查看详情」，
+    /// 点了走宿主给的导航回调
     var onViewDetail: (() -> Void)? = nil
 
     private var hasResume: Bool { item.resumeTicks > 0 }
@@ -1290,13 +1301,6 @@ private struct ItemUserDataMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         content.contextMenu {
-            if let onViewDetail {
-                Button {
-                    onViewDetail()
-                } label: {
-                    Label("查看详情", systemImage: "info.circle")
-                }
-            }
             if oneWay {
                 // 「标记已观看」的统一规矩（磊哥 2026-12-03 22:06
                 // 亲口定的）：点了它，就把本地和服务器的播放进度
@@ -1351,6 +1355,16 @@ private struct ItemUserDataMenu: ViewModifier {
                 Label(item.UserData?.Played == true ? "标记未看" : "标记已看",
                       systemImage: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle")
             }
+            }
+            // 首页继续观看卡的「查看详情」排在「标记已观看」
+            // 下面（磊哥 2026-12-03 22:19 改的，21:18 时还是
+            // 第一项，他试用后要求换位）
+            if let onViewDetail {
+                Button {
+                    onViewDetail()
+                } label: {
+                    Label("查看详情", systemImage: "info.circle")
+                }
             }
             if detailStyle {
                 // 详情页版「清除播放进度」：常驻显示，没播放进度
@@ -2615,12 +2629,18 @@ struct DetailView: View {
     }
 
     /// One-shot per detail load: slide the episode strip so the
-    /// resume episode sits at its leading edge (he 2026-12-01:
-    /// entering the page should jump straight to the episode being
-    /// played). The flag keeps later manual season switches from
-    /// yanking the strip back.
+    /// episode that will play sits at its leading edge (he
+    /// 2026-12-01: entering the page should jump straight to the
+    /// episode being played). Target is playTarget, NOT just the
+    /// resume episode: since 已观看⇒没进度 (his rule, 2026-12-03
+    /// 22:13), a finished episode's position reads 0, resumeEpisode
+    /// comes back nil, and the strip used to stay stuck at
+    /// episode 1 even though the play button pointed at the next
+    /// unwatched episode (his report 2026-12-03 22:24). The flag
+    /// keeps later manual season switches from yanking the strip
+    /// back.
     private func jumpToResumeIfNeeded(_ proxy: ScrollViewProxy) {
-        guard !didJumpToResume, let target = resumeEpisode,
+        guard !didJumpToResume, let target = playTarget,
               shownEpisodes.contains(where: { $0.Id == target.Id }) else { return }
         didJumpToResume = true
         proxy.scrollTo(target.Id, anchor: .leading)
@@ -2924,7 +2944,11 @@ struct DetailView: View {
         async let episodesF = fetchEpisodesIfSeries(base)
         episodes = await episodesF
         if base.type == "Series", selectedSeason == nil {
-            if let r = resumeEpisode, let s = r.ParentIndexNumber {
+            // 进页默认停在「要播放的那一集」所在的季（同
+            // jumpToResumeIfNeeded 的口径，用 playTarget 不用
+            // resumeEpisode：看完一集后要播的是下一集未看的，
+            // 它没有续播位置，resumeEpisode 会落空）
+            if let r = playTarget, let s = r.ParentIndexNumber {
                 selectedSeason = s
             } else {
                 selectedSeason = seasonNumbers.first
@@ -4188,7 +4212,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.98")
+                        Text("版本 2.99")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
