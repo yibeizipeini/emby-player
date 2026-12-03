@@ -75,8 +75,8 @@ struct LoginView: View {
                     .padding(.top, 48)
 
                     VStack(spacing: 0) {
-                        fieldRow(icon: "server.rack", placeholder: "服务器地址，如 192.168.1.10:8096") {
-                            TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                        fieldRow(icon: "server.rack", placeholder: "服务器地址") {
+                            TextField("", text: $server, prompt: Text("服务器地址").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -1611,11 +1611,8 @@ struct DetailView: View {
                 }
                 .frame(width: 200, height: 112)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                Text(title)
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.75))
-                    .lineLimit(1)
-                    .frame(width: 200, alignment: .leading)
+                // No title text under the trailer card (his call
+                // 2026-12-03); the card is image-only now.
             }
         }
         .buttonStyle(.plain)
@@ -3223,38 +3220,43 @@ struct AccountView: View {
     @AppStorage("emby_note") private var note = ""
     @State private var counts: EmbyClient.ItemCounts?
     @State private var countsError: String?
-    @State private var savedTip = false
+    @State private var toastText: String?
     @State private var showAdd = false
-    @State private var showEdit = false
+    @State private var editingEntry: SavedServer?
     @State private var pendingDelete: SavedServer?
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    serversCard
-                    if savedTip {
-                        Text("已保存，登录信息已更新")
-                            .font(.footnote)
-                            .foregroundColor(.green)
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(client.savedServers) { s in
+                        serverCard(s)
                     }
                 }
                 .padding()
             }
         }
-        .navigationTitle("资源库")
-        // 「添加」移到页面顶部右上角（他 2026-11-30 定），不再放卡片标题栏
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                // 删除当前服务器也移到顶部（他 2026-11-30 定，与添加并排）：
-                // 点了走原有的确认弹窗，删的是正在用的那个服务器
-                Button(role: .destructive) {
-                    pendingDelete = client.savedServers.first(where: { $0.id == client.activeServerId })
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundColor(.red)
+        .overlay(alignment: .top) {
+            if let toastText {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text(toastText)
+                        .font(.subheadline).bold()
                 }
+                .foregroundColor(Color(UIColor.label))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .navigationTitle("资源库")
+        // 右上角只留「添加」（磊哥 2026-12-03 定）：删除、编辑都收进
+        // 每张卡自己的菜单里，不再飘一颗全局垃圾桶。
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showAdd = true
                 } label: {
@@ -3266,13 +3268,11 @@ struct AccountView: View {
         .task { await loadCounts() }
         .sheet(isPresented: $showAdd) {
             AccountEditView(adding: true) {
-                savedTip = true
                 Task { await loadCounts() }
             }
         }
-        .sheet(isPresented: $showEdit) {
-            AccountEditView(adding: false) {
-                savedTip = true
+        .sheet(item: $editingEntry) { entry in
+            AccountEditView(editing: entry) {
                 Task { await loadCounts() }
             }
         }
@@ -3288,24 +3288,22 @@ struct AccountView: View {
                 pendingDelete = nil
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text("只删本机保存的登录信息，不影响服务器本身。删掉正在用的服务器会自动切换到列表里的下一个。")
         }
     }
 
-    private var serversCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    /// One card per saved server: identity lines, its own menu with
+    /// 编辑 / 删除, tap an inactive card to switch to it. The stats
+    /// row lives only on the active card (counts come from the
+    /// active connection).
+    private func serverCard(_ s: SavedServer) -> some View {
+        let isActive = s.id == client.activeServerId
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                // 原「服务器列表」标题的位置改显示当前服务器的备注
-                // （他 2026-11-30 定；备注在编辑页里改）
-                if !note.isEmpty {
-                    Text(note)
-                        .font(.headline)
-                        .foregroundStyle(Color(UIColor.label))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                // 标明这是 Emby 服务器（他 2026-11-30 要求加的字样）
+                Text(isActive && !note.isEmpty ? note : s.username)
+                    .font(.headline)
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Text("Emby")
                     .font(.caption2).bold()
                     .foregroundColor(.white)
@@ -3313,73 +3311,72 @@ struct AccountView: View {
                     .padding(.vertical, 3)
                     .background(Color(red: 0.0, green: 0.62, blue: 0.85))
                     .clipShape(Capsule())
+                if isActive {
+                    Text("使用中")
+                        .font(.caption2).bold()
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.18))
+                        .clipShape(Capsule())
+                }
                 Spacer()
-                Button {
-                    showEdit = true
+                Menu {
+                    Button {
+                        editingEntry = s
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        pendingDelete = s
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
                 } label: {
-                    Label("编辑", systemImage: "pencil.circle.fill")
-                        .font(.subheadline).bold()
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundColor(Color(UIColor.label).opacity(0.55))
                 }
             }
-            VStack(spacing: 0) {
-                ForEach(Array(client.savedServers.enumerated()), id: \.element.id) { i, s in
-                    if i > 0 {
-                        Divider().overlay(Color(UIColor.label).opacity(0.25))
-                    }
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(s.server)
-                                .foregroundStyle(Color(UIColor.label))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text(s.username)
-                                .font(.caption)
-                                .foregroundColor(Color(UIColor.label).opacity(0.55))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if s.id == client.activeServerId {
-                            Text("使用中")
-                                .font(.caption2).bold()
-                                .foregroundColor(.green)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.green.opacity(0.18))
-                                .clipShape(Capsule())
-                        }
-                    }
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if s.id != client.activeServerId {
-                            client.switchServer(s)
-                            Task { await loadCounts() }
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.server)
+                    .foregroundStyle(Color(UIColor.label))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(s.username)
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.55))
+                    .lineLimit(1)
+            }
+            if isActive {
+                Divider().overlay(Color(UIColor.label).opacity(0.25))
+                HStack(spacing: 0) {
+                    statItem(value: counts?.MovieCount, label: "电影")
+                    Rectangle()
+                        .fill(Color(UIColor.label).opacity(0.15))
+                        .frame(width: 1, height: 34)
+                    statItem(value: counts?.SeriesCount, label: "剧集")
+                    Rectangle()
+                        .fill(Color(UIColor.label).opacity(0.15))
+                        .frame(width: 1, height: 34)
+                    statItem(value: counts?.EpisodeCount, label: "总集数")
                 }
-            }
-            // 当前服务器的资源统计并进这张卡（他 2026-11-30 定，不再单开
-            // 一张「资源统计」卡）：分隔线下面一行三项
-            Divider().overlay(Color(UIColor.label).opacity(0.25))
-            HStack(spacing: 0) {
-                statItem(value: counts?.MovieCount, label: "电影")
-                Rectangle()
-                    .fill(Color(UIColor.label).opacity(0.15))
-                    .frame(width: 1, height: 34)
-                statItem(value: counts?.SeriesCount, label: "剧集")
-                Rectangle()
-                    .fill(Color(UIColor.label).opacity(0.15))
-                    .frame(width: 1, height: 34)
-                statItem(value: counts?.EpisodeCount, label: "总集数")
-            }
-            if counts == nil, let countsError {
-                Text(countsError)
-                    .font(.caption2)
-                    .foregroundColor(.red.opacity(0.85))
+                if counts == nil, let countsError {
+                    Text(countsError)
+                        .font(.caption2)
+                        .foregroundColor(.red.opacity(0.85))
+                }
             }
         }
         .padding(16)
         .glassCard(cornerRadius: 16)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isActive {
+                client.switchServer(s)
+                Task { await loadCounts() }
+            }
+        }
     }
 
     private func loadCounts() async {
@@ -3402,22 +3399,40 @@ struct AccountView: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            toastText = text
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toastText == text {
+                withAnimation(.easeOut(duration: 0.25)) { toastText = nil }
+            }
+        }
+    }
 }
 
 /// Account editing lives on its own page (his pick: login display and
-/// editing separated). Credential drafts only reach the client when he
-/// taps 保存并重新登录; the note binds straight to AppStorage, so it saves
-/// as he types with no password involved.
+/// editing separated). The note binds straight to AppStorage, so it saves
+/// as he types. Saving with the password field empty keeps the saved
+/// login and only moves address / username (his demand, 2026-12-03);
+/// typing a password does a full re-login.
 struct AccountEditView: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
     var adding = false
+    /// The saved entry being edited (nil = the active one).
+    var editing: SavedServer? = nil
     let onSaved: () -> Void
     @State private var server = ""
     @State private var user = ""
     @State private var pass = ""
     @State private var busy = false
     @State private var errorText = ""
+    @State private var testing = false
+    @State private var toastText: String?
+    @State private var toastOK = true
     @AppStorage("emby_note") private var note = ""
 
     var body: some View {
@@ -3427,40 +3442,63 @@ struct AccountEditView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(spacing: 0) {
-                            editRow(icon: "server.rack") {
-                                TextField("", text: $server, prompt: Text("服务器地址，如 192.168.1.10:8096").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            editRow(icon: "server.rack", color: .gray) {
+                                TextField("", text: $server, prompt: Text("服务器地址").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
-                            Divider().overlay(Color(UIColor.label).opacity(0.25))
-                            editRow(icon: "person.fill") {
+                            Divider().padding(.leading, 58).overlay(Color(UIColor.label).opacity(0.25))
+                            editRow(icon: "person.fill", color: .blue) {
                                 TextField("", text: $user, prompt: Text("用户名").foregroundColor(Color(UIColor.label).opacity(0.55)))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
-                            Divider().overlay(Color(UIColor.label).opacity(0.25))
-                            editRow(icon: "lock.fill") {
-                                SecureField("", text: $pass, prompt: Text("密码（保存时重新输入）").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                            }
-                            Divider().overlay(Color(UIColor.label).opacity(0.25))
-                            editRow(icon: "note.text") {
-                                TextField("", text: $note, prompt: Text("备注，如：主账号 / 家里服务器").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                                    .textInputAutocapitalization(.never)
+                            Divider().padding(.leading, 58).overlay(Color(UIColor.label).opacity(0.25))
+                            editRow(icon: "lock.fill", color: .green) {
+                                SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
                             }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                         .glassCard(cornerRadius: 16)
 
-                        Text("备注改完即存，不用输密码；服务器、用户名、密码要点下面的保存才生效。")
-                            .font(.caption)
-                            .foregroundColor(Color(UIColor.label).opacity(0.55))
+                        // 备注单独一张卡：它改完即存、不用密码，跟上面
+                        // 的登录信息是两回事（备注只对正在用的服务器
+                        // 生效，编辑其他服务器时不显示这一卡）。
+                        if showsNoteCard {
+                            VStack(spacing: 0) {
+                                editRow(icon: "note.text", color: .orange) {
+                                    TextField("", text: $note, prompt: Text("备注").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                        .textInputAutocapitalization(.never)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
+                            .glassCard(cornerRadius: 16)
+                        }
 
                         if !errorText.isEmpty {
                             Text(errorText)
                                 .font(.footnote)
                                 .foregroundColor(.red)
                         }
+
+                        Button {
+                            Task { await runTest() }
+                        } label: {
+                            if testing {
+                                ProgressView().tint(Color(UIColor.label))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            } else {
+                                Text("测试连接")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                        .buttonStyle(.glass)
+                        .disabled(testing || server.isEmpty)
 
                         Button {
                             Task { await save() }
@@ -3470,16 +3508,31 @@ struct AccountEditView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
                             } else {
-                                Text(adding ? "添加并登录" : "保存并重新登录")
+                                Text(adding ? "添加并登录" : (pass.isEmpty ? "保存" : "保存并重新登录"))
                                     .font(.headline)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
                             }
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(busy || server.isEmpty || user.isEmpty || pass.isEmpty)
+                        .disabled(busy || server.isEmpty || user.isEmpty || (adding && pass.isEmpty))
                     }
                     .padding()
+                }
+            }
+            .overlay(alignment: .top) {
+                if let toastText {
+                    HStack(spacing: 6) {
+                        Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        Text(toastText)
+                            .font(.subheadline).bold()
+                    }
+                    .foregroundColor(Color(UIColor.label))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: Capsule())
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .navigationTitle(adding ? "添加服务器" : "编辑账号")
@@ -3490,7 +3543,10 @@ struct AccountEditView: View {
                 }
             }
             .onAppear {
-                if !adding {
+                if let editing {
+                    server = editing.server
+                    user = editing.username
+                } else if !adding {
                     server = client.server
                     user = client.username
                 }
@@ -3498,22 +3554,79 @@ struct AccountEditView: View {
         }
     }
 
-    private func editRow<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
+    /// The note is a single global value shown on the ACTIVE server's
+    /// card, so the note card only appears when adding (the new server
+    /// becomes active on login) or when editing the active entry.
+    private var showsNoteCard: Bool {
+        if adding { return true }
+        guard let editing else { return true }
+        return editing.id == client.activeServerId
+    }
+
+    private var targetEntry: SavedServer? {
+        if let editing { return editing }
+        return client.savedServers.first(where: { $0.id == client.activeServerId })
+    }
+
+    private func editRow<Content: View>(icon: String, color: Color, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .frame(width: 22)
-                .foregroundStyle(Color(UIColor.label).opacity(0.8))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 30, height: 30)
+                .background(color)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 12)
     }
 
+    /// 连通测试结果走顶部胶囊（与设置页同款）：通了报延迟，
+    /// 不通就报连不上，不用保存也能先测地址对不对。
+    private func runTest() async {
+        testing = true
+        do {
+            let ms = try await client.testConnection(server: server)
+            showToast("连接正常 \(ms)ms", ok: true)
+        } catch {
+            showToast("连不上", ok: false)
+        }
+        testing = false
+    }
+
+    private func showToast(_ text: String, ok: Bool) {
+        toastOK = ok
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            toastText = text
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toastText == text {
+                withAnimation(.easeOut(duration: 0.25)) { toastText = nil }
+            }
+        }
+    }
+
     private func save() async {
         busy = true
         errorText = ""
         do {
-            try await client.login(server: server, username: user, password: pass)
+            if adding {
+                try await client.login(server: server, username: user, password: pass)
+            } else if let entry = targetEntry {
+                if pass.isEmpty {
+                    // No password typed: keep the saved login, just
+                    // move the address / username (verified inside).
+                    try await client.updateServerEntry(entry, server: server, username: user)
+                } else if entry.id == client.activeServerId {
+                    try await client.login(server: server, username: user, password: pass)
+                } else {
+                    try await client.reloginServerEntry(entry, server: server, username: user, password: pass)
+                }
+            } else {
+                try await client.login(server: server, username: user, password: pass)
+            }
             onSaved()
             dismiss()
         } catch {
@@ -3549,13 +3662,13 @@ struct SettingsView: View {
                         appearanceTile(title: "深色模式", tag: 2)
                     }
                     .padding(14)
-                    .glassCard(cornerRadius: 14)
+                    .glassCard(cornerRadius: 16)
 
                     sectionHeader("播放")
                     VStack(spacing: 0) {
                         toggleRow(icon: "forward.end", color: .orange, title: "自动跳过片头片尾", isOn: $skipSegmentsEnabled)
                     }
-                    .glassCard(cornerRadius: 14)
+                    .glassCard(cornerRadius: 16)
 
                     sectionHeader("缓存")
                     VStack(spacing: 0) {
@@ -3574,13 +3687,13 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .glassCard(cornerRadius: 14)
+                    .glassCard(cornerRadius: 16)
 
                     sectionHeader("数据")
                     VStack(spacing: 0) {
                         secretRow(kind: .tmdb)
                     }
-                    .glassCard(cornerRadius: 14)
+                    .glassCard(cornerRadius: 16)
 
                     sectionHeader("日志")
                     VStack(spacing: 0) {
@@ -3640,13 +3753,13 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .glassCard(cornerRadius: 14)
+                    .glassCard(cornerRadius: 16)
 
                     // 页脚三件套（版本号 / TMDB Logo / 声明）统一节奏：
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.89")
+                        Text("版本 2.90")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

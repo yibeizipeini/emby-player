@@ -1960,30 +1960,38 @@ struct PlayerScreen: View {
         let videos = streams.filter { $0.type == "Video" }
         let v = videos.max { (($0.Width ?? 0) * ($0.Height ?? 0)) < (($1.Width ?? 0) * ($1.Height ?? 0)) }
         if let v {
+            // Resolution + dynamic range render as ONE merged badge
+            // per the user (2026-12-03), e.g. "4K 杜比视界" / "4K HDR10".
+            let w = v.Width ?? item.Width ?? 0
+            let h = v.Height ?? item.Height ?? 0
+            var resText = ""
+            if h >= 2000 || w >= 3800 {
+                resText = "4K"
+            } else if h >= 1000 || w >= 1900 {
+                resText = "1080P"
+            } else if h >= 700 || w >= 1200 {
+                resText = "720P"
+            }
+            var rangeText = ""
             switch serverDynamicRange(v) {
             case .dolbyVision:
-                out.append("杜比视界")
+                rangeText = "杜比视界"
             case .hdrPQ:
                 let rangeType = (v.VideoRangeType ?? "").uppercased()
                 let disp = (v.DisplayTitle ?? "").uppercased()
                 if rangeType.contains("HDR10PLUS") || rangeType.contains("HDR10+") || disp.contains("HDR10+") {
-                    out.append("HDR10+")
+                    rangeText = "HDR10+"
                 } else {
-                    out.append("HDR10")
+                    rangeText = "HDR10"
                 }
             case .hlg:
-                out.append("HLG")
+                rangeText = "HLG"
             case .sdr, .unknown:
                 break
             }
-            let w = v.Width ?? item.Width ?? 0
-            let h = v.Height ?? item.Height ?? 0
-            if h >= 2000 || w >= 3800 {
-                out.append("4K")
-            } else if h >= 1000 || w >= 1900 {
-                out.append("1080P")
-            } else if h >= 700 || w >= 1200 {
-                out.append("720P")
+            let merged = [resText, rangeText].filter { !$0.isEmpty }.joined(separator: " ")
+            if !merged.isEmpty {
+                out.append(merged)
             }
             switch (v.Codec ?? "").lowercased() {
             case "hevc": out.append("HEVC")
@@ -2241,21 +2249,13 @@ struct PlayerScreen: View {
         }
         let ns = player.naturalSize
         if ns.width > 0, ns.height > 0 {
-            let w = Int(ns.width), h = Int(ns.height)
-            var label: String
-            if h >= 2000 || w >= 3800 {
-                label = "4K"
-            } else if h >= 1000 || w >= 1900 {
-                label = "1080P"
-            } else if h >= 700 || w >= 1200 {
-                label = "720P"
-            } else {
-                label = "\(h)P"
-            }
+            // Status pill shows dynamic range only — the user asked
+            // for the resolution text (e.g. "1080P") to be removed.
+            var label = ""
             switch resolvedDynamicRange(player: player) {
-            case .dolbyVision: label += " 杜比视界"
-            case .hdrPQ: label += " HDR"
-            case .hlg: label += " HLG"
+            case .dolbyVision: label = "杜比视界"
+            case .hdrPQ: label = "HDR"
+            case .hlg: label = "HLG"
             case .sdr, .unknown: break
             }
             resolutionLabel = label
@@ -2277,14 +2277,14 @@ struct PlayerScreen: View {
     /// and is the fallback for everything else mpv can't tell yet.
     private func resolvedDynamicRange(player: MPVPlayer) -> MPVDynamicRange {
         let measured = player.dynamicRange
-        if mediaBadges.contains("杜比视界"), measured == .hdrPQ || measured == .unknown {
+        if mediaBadges.contains(where: { $0.contains("杜比视界") }), measured == .hdrPQ || measured == .unknown {
             return .dolbyVision
         }
         if measured != .unknown { return measured }
-        if mediaBadges.contains("HDR10+") || mediaBadges.contains("HDR10") {
+        if mediaBadges.contains(where: { $0.contains("HDR10+") || $0.contains("HDR10") }) {
             return .hdrPQ
         }
-        if mediaBadges.contains("HLG") {
+        if mediaBadges.contains(where: { $0.contains("HLG") }) {
             return .hlg
         }
         return .unknown

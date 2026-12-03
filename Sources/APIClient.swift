@@ -294,6 +294,99 @@ final class EmbyClient: ObservableObject {
                                    userInfo: [NSLocalizedDescriptionKey: "登录失败"])
     }
 
+    /// Connectivity test for a typed address: hit the public
+    /// system-info endpoint (no login needed) on both base shapes
+    /// and report the round-trip time of the first that answers.
+    func testConnection(server rawServer: String) async throws -> Int {
+        let srv = normalizedServer(rawServer)
+        var lastError: Error?
+        for cand in [srv + "/emby", srv] {
+            do {
+                var req = URLRequest(url: URL(string: cand + "/System/Info/Public")!)
+                req.timeoutInterval = 8
+                let start = Date()
+                let (_, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                    throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                                  userInfo: [NSLocalizedDescriptionKey: "服务器没响应"])
+                }
+                return Int(Date().timeIntervalSince(start) * 1000)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NSError(domain: "EmbyPlayer", code: -1,
+                                   userInfo: [NSLocalizedDescriptionKey: "连不上"])
+    }
+
+    /// Normalize a user-typed server address the same way login does.
+    private func normalizedServer(_ rawServer: String) -> String {
+        var srv = rawServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        while srv.hasSuffix("/") { srv.removeLast() }
+        if !srv.hasPrefix("http://") && !srv.hasPrefix("https://") {
+            srv = "http://" + srv
+        }
+        return srv
+    }
+
+    /// Edit a saved server's address / username WITHOUT a password
+    /// (the user's demand, 2026-12-03): keep that entry's token,
+    /// first prove it still works at the new address, then commit.
+    /// Works for any saved entry, active or not. If the token is
+    /// rejected there, throw so the UI can ask for the password
+    /// instead of silently breaking the login.
+    func updateServerEntry(_ entry: SavedServer, server rawServer: String, username newUsername: String) async throws {
+        let srv = normalizedServer(rawServer)
+        // Preserve the entry's base shape (with or without "/emby").
+        let newBase = entry.base.hasSuffix("/emby") ? srv + "/emby" : srv
+        var req = URLRequest(url: URL(string: newBase + "/Users/Me")!)
+        req.setValue(authHeaderValue(), forHTTPHeaderField: "X-Emby-Authorization")
+        req.setValue(entry.token, forHTTPHeaderField: "X-Emby-Token")
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
+                          userInfo: [NSLocalizedDescriptionKey: "登录已失效"])
+        }
+        let updated = SavedServer(id: newBase + "|" + entry.userId, server: srv, base: newBase,
+                                  username: newUsername, userId: entry.userId, token: entry.token)
+        replaceServerEntry(entry, with: updated)
+    }
+
+    /// Re-login one saved entry with a password and replace it in
+    /// place (position kept); switches to it only if it was active.
+    func reloginServerEntry(_ entry: SavedServer, server rawServer: String, username: String, password: String) async throws {
+        let srv = normalizedServer(rawServer)
+        var lastError: Error?
+        for cand in [srv + "/emby", srv] {
+            do {
+                let result = try await authenticate(base: cand, username: username, password: password)
+                let updated = SavedServer(id: cand + "|" + result.User.Id, server: srv, base: cand,
+                                          username: result.User.Name, userId: result.User.Id, token: result.AccessToken)
+                replaceServerEntry(entry, with: updated)
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NSError(domain: "EmbyPlayer", code: -1,
+                                   userInfo: [NSLocalizedDescriptionKey: "登录失败"])
+    }
+
+    private func replaceServerEntry(_ old: SavedServer, with updated: SavedServer) {
+        let wasActive = old.id == activeServerId
+        var list = savedServers
+        if let i = list.firstIndex(where: { $0.id == old.id }) {
+            list[i] = updated
+        } else {
+            list.append(updated)
+        }
+        savedServers = list
+        Self.storeServerList(list)
+        if wasActive {
+            switchServer(updated)
+        }
+    }
+
     private func authenticate(base: String, username: String, password: String) async throws -> AuthResult {
         var req = URLRequest(url: URL(string: base + "/Users/AuthenticateByName")!)
         req.httpMethod = "POST"
