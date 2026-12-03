@@ -788,7 +788,7 @@ struct WideCard: View {
                     .padding(.trailing, 8)
                     .padding(.bottom, 10)
                 }
-                if let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                if item.UserData?.Played != true, let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
@@ -1093,7 +1093,7 @@ struct PosterCell: View {
                         .frame(width: 110, height: 165)
                         .overlay(Image(systemName: "film").foregroundColor(Color(UIColor.label).opacity(0.6)))
                 }
-                if let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                if item.UserData?.Played != true, let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
@@ -1269,12 +1269,14 @@ private struct ItemUserDataMenu: ViewModifier {
     let client: EmbyClient
     /// 首页版（他 2026-12-03 20:51 选的方案 1）：固定单向
     /// 「标记已观看」，点了只标已看、没有「标记未看」；已看完
-    /// 的卡片不显示这一项
+    /// 的卡片不显示这一项——但已看完又挂着未看完进度时例外
+    /// 显示（冲突优化，他 2026-12-03 22:00 定的，见 body 处）
     var oneWayWatched: Bool = false
     /// 详情页剧集版（他 2026-12-03 21:02 照参考图定、21:11
-    /// 修正）：同样单向「标记已观看」；第二项「清除播放进度」
-    /// 常驻显示、只清这一集的进度，没进度的置灰不可点；非首集
-    /// 再多一项「标记已观看到这集」
+    /// 修正、22:08 再定）：三项永远都在——「标记已观看」、
+    /// 「清除播放进度」、「标记已观看到这集」；不能做的动作
+    /// 置灰不可点，不整项隐藏（已看完且没进度时第一项置灰、
+    /// 没进度时第二项置灰、第 1 集时第三项置灰）
     var detailStyle: Bool = false
     /// 本集之前同季各集的 Id（不含本集）；非空才显示
     /// 「标记已观看到这集」
@@ -1296,17 +1298,32 @@ private struct ItemUserDataMenu: ViewModifier {
                 }
             }
             if oneWay {
-                if item.UserData?.Played != true {
+                // 「标记已观看」的统一规矩（磊哥 2026-12-03 22:06
+                // 亲口定的）：点了它，就把本地和服务器的播放进度
+                // 一起清除、服务器标记成已观看。详情页版三项菜单
+                // 永远都在（他 22:08 定的）：已看完又没进度时这
+                // 一项没事可做，置灰不可点；已看完但还挂着进度
+                // 时（实锤冲突：《Doctor X》第 8 集 Played=true
+                // 又挂着 35%）可以点，点下把残留进度清掉对齐。
+                // 首页版维持原来的：已看完就不显示这一项。
+                if detailStyle || item.UserData?.Played != true || hasResume {
                     Button {
+                        let clear = hasResume
                         NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                             userInfo: ["itemId": item.Id, "action": "played"])
+                        if clear {
+                            NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                                userInfo: ["itemId": item.Id, "action": "clearProgress"])
+                        }
                         Task {
                             try? await client.setPlayed(itemId: item.Id, played: true)
+                            if clear { try? await client.clearProgress(itemId: item.Id) }
                             NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                         }
                     } label: {
                         Label("标记已观看", systemImage: "checkmark.circle")
                     }
+                    .disabled(detailStyle && item.UserData?.Played == true && !hasResume)
                 }
             } else {
             Button {
@@ -1318,8 +1335,16 @@ private struct ItemUserDataMenu: ViewModifier {
                 // with a full reload once it lands.
                 NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                     userInfo: ["itemId": item.Id, "action": target ? "played" : "unplayed"])
+                // 标已看时同样清进度（磊哥 2026-12-03 22:06 的
+                // 统一规矩，见上面单向分支）；标未看不动进度
+                let clear = target && hasResume
+                if clear {
+                    NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                        userInfo: ["itemId": item.Id, "action": "clearProgress"])
+                }
                 Task {
                     try? await client.setPlayed(itemId: item.Id, played: target)
+                    if clear { try? await client.clearProgress(itemId: item.Id) }
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                 }
             } label: {
@@ -1354,7 +1379,10 @@ private struct ItemUserDataMenu: ViewModifier {
                     Label("移出继续观看", systemImage: "clock.badge.xmark")
                 }
             }
-            if detailStyle && !priorEpisodeIds.isEmpty {
+            if detailStyle {
+                // 三项永远都在（磊哥 2026-12-03 22:08 定的）：
+                // 第 1 集前面没有集数可带，这一项置灰不可点，
+                // 不再整项隐藏
                 Button {
                     // 本集连同之前同季各集一起标已看：先逐集发
                     // 乐观更新（详情页就地打勾），再逐集写服务器，
@@ -1373,6 +1401,7 @@ private struct ItemUserDataMenu: ViewModifier {
                 } label: {
                     Label("标记已观看到这集", systemImage: "checkmark.circle.fill")
                 }
+                .disabled(priorEpisodeIds.isEmpty)
             }
         }
     }
@@ -1400,7 +1429,7 @@ struct SeriesView: View {
                     NavigationLink(value: ep) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(episodeTitle(ep)).font(.body)
-                            if let pct = ep.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                            if ep.UserData?.Played != true, let pct = ep.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                                 Text("看到 \(Int(pct))%").font(.caption).foregroundColor(.orange)
                             } else if ep.UserData?.Played == true {
                                 Text("已看完").font(.caption).foregroundColor(.secondary)
@@ -3377,7 +3406,7 @@ struct EpisodeCard: View {
             .overlay(alignment: .bottomLeading) {
                 // 观看进度改百分比徽章（他 2026-11-30 在 4 方案中选 1）：
                 // 图左下角「已看45%」，与右下角时长徽章同款式
-                if let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                if episode.UserData?.Played != true, let pct = episode.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     Text("已看\(Int(pct.rounded()))%")
                         .font(.caption2).bold()
                         .foregroundColor(.white)
@@ -4159,7 +4188,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.97")
+                        Text("版本 2.98")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

@@ -101,8 +101,14 @@ struct EmbyItem: Decodable, Identifiable, Hashable {
         let LastPlayedDate: String?
     }
 
+    /// 续播位置。磊哥 2026-12-03 22:13 的一句话定死：已观看
+    /// 状态就一定没播放进度——服务器偶尔会同时存着已看标记和
+    /// 残留进度（《Doctor X》第 8 集 Played=true 又挂 35%），
+    /// App 一律以已观看为准、进度按 0 算，各处显示与续播都
+    /// 走这个口径，不再两边打架。
     var resumeTicks: Int64 {
-        UserData?.PlaybackPositionTicks ?? 0
+        if UserData?.Played == true { return 0 }
+        return UserData?.PlaybackPositionTicks ?? 0
     }
 }
 
@@ -792,7 +798,10 @@ final class EmbyClient: ObservableObject {
         let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&MediaTypes=Video&Fields=Overview,MediaSources,Path&EnableUserData=true&Recursive=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
+        // 已观看的条目不进继续观看（同 resumeTicks 的口径：
+        // 已观看就等于没进度，哪怕服务器还残留着位置）
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .filter { $0.UserData?.Played != true }
     }
 
     /// 首页「我的收藏」行（他 2026-12-03 要求新增）：服务器上标了
