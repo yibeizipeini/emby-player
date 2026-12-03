@@ -160,6 +160,41 @@ struct SavedServer: Codable, Identifiable, Equatable {
     var username: String
     var userId: String
     var token: String
+    /// Per-server note (his fix, 2026-12-03): each saved server
+    /// carries its OWN note; the old single global note made a
+    /// newly added server appear to inherit the active one's note.
+    var note: String = ""
+    /// The login password, stored per entry at HIS explicit word
+    /// (2026-12-03 「不怕」): he wants the edit page pre-filled and
+    /// re-login to just work, and accepts it living on-device.
+    var password: String = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case id, server, base, username, userId, token, note, password
+    }
+
+    init(id: String, server: String, base: String, username: String, userId: String, token: String, note: String = "", password: String = "") {
+        self.id = id
+        self.server = server
+        self.base = base
+        self.username = username
+        self.userId = userId
+        self.token = token
+        self.note = note
+        self.password = password
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        server = try c.decode(String.self, forKey: .server)
+        base = try c.decode(String.self, forKey: .base)
+        username = try c.decode(String.self, forKey: .username)
+        userId = try c.decode(String.self, forKey: .userId)
+        token = try c.decode(String.self, forKey: .token)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+    }
 }
 
 @MainActor
@@ -181,7 +216,27 @@ final class EmbyClient: ObservableObject {
                                 username: username, userId: userId, token: token)]
             Self.storeServerList(list)
         }
+        // Migrate the old single global note onto the active entry,
+        // then drop the global key so it stops leaking onto others.
+        let legacyNote = UserDefaults.standard.string(forKey: "emby_note") ?? ""
+        if !legacyNote.isEmpty {
+            let activeId = base + "|" + userId
+            if let i = list.firstIndex(where: { $0.id == activeId }), list[i].note.isEmpty {
+                list[i].note = legacyNote
+                Self.storeServerList(list)
+            }
+            UserDefaults.standard.removeObject(forKey: "emby_note")
+        }
         savedServers = list
+    }
+
+    /// Set one saved entry's own note, in place.
+    func setNote(_ note: String, forId id: String) {
+        var list = savedServers
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].note = note
+        savedServers = list
+        Self.storeServerList(list)
     }
 
     private static func loadServerList() -> [SavedServer] {
@@ -196,10 +251,13 @@ final class EmbyClient: ObservableObject {
         }
     }
 
-    private func upsertCurrentServer() {
-        let entry = SavedServer(id: base + "|" + userId, server: server, base: base,
-                                username: username, userId: userId, token: token)
+    private func upsertCurrentServer(password newPassword: String? = nil) {
         var list = savedServers
+        let existing = list.first(where: { $0.id == base + "|" + userId })
+        let entry = SavedServer(id: base + "|" + userId, server: server, base: base,
+                                username: username, userId: userId, token: token,
+                                note: existing?.note ?? "",
+                                password: newPassword ?? existing?.password ?? "")
         if let i = list.firstIndex(where: { $0.id == entry.id }) {
             list[i] = entry
         } else {
@@ -284,7 +342,7 @@ final class EmbyClient: ObservableObject {
                 d.set(result.AccessToken, forKey: "emby_token")
                 d.set(result.User.Id, forKey: "emby_userid")
                 d.set(result.User.Name, forKey: "emby_username")
-                upsertCurrentServer()
+                upsertCurrentServer(password: password)
                 return
             } catch {
                 lastError = error
@@ -348,7 +406,7 @@ final class EmbyClient: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "登录已失效"])
         }
         let updated = SavedServer(id: newBase + "|" + entry.userId, server: srv, base: newBase,
-                                  username: newUsername, userId: entry.userId, token: entry.token)
+                                  username: newUsername, userId: entry.userId, token: entry.token, note: entry.note, password: entry.password)
         replaceServerEntry(entry, with: updated)
     }
 
@@ -361,7 +419,7 @@ final class EmbyClient: ObservableObject {
             do {
                 let result = try await authenticate(base: cand, username: username, password: password)
                 let updated = SavedServer(id: cand + "|" + result.User.Id, server: srv, base: cand,
-                                          username: result.User.Name, userId: result.User.Id, token: result.AccessToken)
+                                          username: result.User.Name, userId: result.User.Id, token: result.AccessToken, note: entry.note, password: password)
                 replaceServerEntry(entry, with: updated)
                 return
             } catch {

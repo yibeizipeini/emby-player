@@ -57,6 +57,7 @@ struct LoginView: View {
     @State private var user = ""
     @State private var pass = ""
     @State private var busy = false
+    @State private var showPassword = false
     @State private var errorText = ""
 
     var body: some View {
@@ -88,7 +89,24 @@ struct LoginView: View {
                         }
                         Divider().overlay(Color(UIColor.label).opacity(0.25))
                         fieldRow(icon: "lock.fill", placeholder: "密码") {
-                            SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                            HStack(spacing: 8) {
+                                Group {
+                                    if showPassword {
+                                        TextField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    } else {
+                                        SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    }
+                                }
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                                        .foregroundColor(Color(UIColor.label).opacity(0.55))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                     .foregroundStyle(Color(UIColor.label))
@@ -2090,7 +2108,7 @@ struct DetailView: View {
                 infoRow("音轨", probe.audioTexts.joined(separator: "；"))
             }
             if !probe.subTexts.isEmpty {
-                infoRow("字幕", probe.subTexts.joined(separator: "；"))
+                infoRow("字幕", aggregateSubs(probe.subTexts))
             }
         }
     }
@@ -2128,7 +2146,7 @@ struct DetailView: View {
                 infoRow("音轨", audios.map { audioSummary($0) }.joined(separator: "；"))
             }
             if !subs.isEmpty {
-                infoRow("字幕", subs.map { subSummary($0) }.joined(separator: "；"))
+                infoRow("字幕", aggregateSubs(subs.map { subSummary($0) }))
             }
         }
     }
@@ -2198,9 +2216,51 @@ struct DetailView: View {
         return parts.joined(separator: " ")
     }
 
+    /// 字幕动辄几十条同语言重复（磊哥 2026-12-03 截图：一整屏
+    /// 「西班牙语 内嵌；西班牙语 内嵌…」）。他的定法：每个语言
+    /// 只显示一条，不带数量；中文分简体、繁体两条，排最前面。
+    private func aggregateSubs(_ texts: [String]) -> String {
+        var seen = Set<String>()
+        var unique: [String] = []
+        for raw in texts {
+            let t = raw.replacingOccurrences(of: " 内嵌", with: "")
+            let key = t.split(separator: " ").first.map(String.init) ?? t
+            if seen.insert(key).inserted { unique.append(t) }
+        }
+        func zhRank(_ t: String) -> Int {
+            if t.hasPrefix("简体中文") { return 0 }
+            if t.hasPrefix("繁体中文") { return 1 }
+            if t.hasPrefix("中文") { return 2 }
+            return 3
+        }
+        let zh = unique.filter { zhRank($0) < 3 }.sorted { zhRank($0) < zhRank($1) }
+        let rest = unique.filter { zhRank($0) == 3 }
+        return (zh + rest).joined(separator: "；")
+    }
+
+    /// 字幕的语言标签：中文按代码和标题里的线索拆简体/繁体，
+    /// 分不出来就还是「中文」；其他语言走通用 langName。
+    private func subLangLabel(_ s: EmbyMediaStream) -> String {
+        let raw = (s.Language ?? "").lowercased()
+        let title = s.DisplayTitle ?? ""
+        let titleUp = title.uppercased()
+        let isZh = ["chi", "zho", "zh", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant", "chs", "cht"].contains(raw)
+            || title.contains("中文") || title.contains("简体") || title.contains("繁体")
+        guard isZh else { return langName(s.Language) }
+        if raw.contains("hans") || raw == "chs" || raw == "zh-cn" || title.contains("简体") || titleUp.contains("CHS") {
+            return "简体中文"
+        }
+        if raw.contains("hant") || raw == "cht" || raw == "zh-tw" || raw == "zh-hk" || title.contains("繁体") || titleUp.contains("CHT") {
+            return "繁体中文"
+        }
+        return "中文"
+    }
+
     private func subSummary(_ s: EmbyMediaStream) -> String {
-        var parts: [String] = [langName(s.Language)]
-        parts.append(s.IsExternal == true ? "外挂" : "内嵌")
+        // 「内嵌」两字不要（磊哥 2026-12-03）：内嵌是常态、标了
+        // 是废话；只有外挂值得标出来。
+        var parts: [String] = [subLangLabel(s)]
+        if s.IsExternal == true { parts.append("外挂") }
         if s.IsForced == true { parts.append("强制") }
         if s.IsDefault == true { parts.append("默认") }
         return parts.joined(separator: " ")
@@ -2241,6 +2301,24 @@ struct DetailView: View {
         case "ita": return "意大利语"
         case "por": return "葡萄牙语"
         case "hin": return "印地语"
+        case "cat": return "加泰罗尼亚语"
+        case "cze", "ces": return "捷克语"
+        case "dan": return "丹麦语"
+        case "gre", "ell": return "希腊语"
+        case "baq", "eus": return "巴斯克语"
+        case "fin": return "芬兰语"
+        case "fil": return "菲律宾语"
+        case "glg": return "加利西亚语"
+        case "heb": return "希伯来语"
+        case "hrv": return "克罗地亚语"
+        case "hun": return "匈牙利语"
+        case "nob": return "挪威语"
+        case "dut", "nld": return "荷兰语"
+        case "pol": return "波兰语"
+        case "rum", "ron": return "罗马尼亚语"
+        case "swe": return "瑞典语"
+        case "tur": return "土耳其语"
+        case "ukr": return "乌克兰语"
         default: return raw
         }
     }
@@ -3217,10 +3295,9 @@ struct SearchView: View {
 
 struct AccountView: View {
     @EnvironmentObject var client: EmbyClient
-    @AppStorage("emby_note") private var note = ""
     @State private var counts: EmbyClient.ItemCounts?
-    @State private var countsError: String?
     @State private var toastText: String?
+    @State private var toastOK = true
     @State private var showAdd = false
     @State private var editingEntry: SavedServer?
     @State private var pendingDelete: SavedServer?
@@ -3240,7 +3317,7 @@ struct AccountView: View {
         .overlay(alignment: .top) {
             if let toastText {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
                     Text(toastText)
                         .font(.subheadline).bold()
                 }
@@ -3299,7 +3376,7 @@ struct AccountView: View {
         let isActive = s.id == client.activeServerId
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(isActive && !note.isEmpty ? note : s.username)
+                Text(!s.note.isEmpty ? s.note : s.username)
                     .font(.headline)
                     .foregroundStyle(Color(UIColor.label))
                     .lineLimit(1)
@@ -3361,11 +3438,6 @@ struct AccountView: View {
                         .frame(width: 1, height: 34)
                     statItem(value: counts?.EpisodeCount, label: "总集数")
                 }
-                if counts == nil, let countsError {
-                    Text(countsError)
-                        .font(.caption2)
-                        .foregroundColor(.red.opacity(0.85))
-                }
             }
         }
         .padding(16)
@@ -3382,9 +3454,8 @@ struct AccountView: View {
     private func loadCounts() async {
         do {
             counts = try await client.fetchItemCounts()
-            countsError = nil
         } catch {
-            countsError = error.localizedDescription
+            showToast(error.localizedDescription, ok: false)
         }
     }
 
@@ -3400,7 +3471,8 @@ struct AccountView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func showToast(_ text: String) {
+    private func showToast(_ text: String, ok: Bool = true) {
+        toastOK = ok
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             toastText = text
         }
@@ -3429,11 +3501,11 @@ struct AccountEditView: View {
     @State private var user = ""
     @State private var pass = ""
     @State private var busy = false
-    @State private var errorText = ""
+    @State private var showPassword = false
     @State private var testing = false
     @State private var toastText: String?
     @State private var toastOK = true
-    @AppStorage("emby_note") private var note = ""
+    @State private var noteText = ""
 
     var body: some View {
         NavigationStack {
@@ -3455,33 +3527,42 @@ struct AccountEditView: View {
                             }
                             Divider().padding(.leading, 58).overlay(Color(UIColor.label).opacity(0.25))
                             editRow(icon: "lock.fill", color: .green) {
-                                SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                HStack(spacing: 8) {
+                                    Group {
+                                        if showPassword {
+                                            TextField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                        } else {
+                                            SecureField("", text: $pass, prompt: Text("密码").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                        }
+                                    }
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    Button {
+                                        showPassword.toggle()
+                                    } label: {
+                                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                                            .foregroundColor(Color(UIColor.label).opacity(0.55))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                         .glassCard(cornerRadius: 16)
 
-                        // 备注单独一张卡：它改完即存、不用密码，跟上面
-                        // 的登录信息是两回事（备注只对正在用的服务器
-                        // 生效，编辑其他服务器时不显示这一卡）。
-                        if showsNoteCard {
-                            VStack(spacing: 0) {
-                                editRow(icon: "note.text", color: .orange) {
-                                    TextField("", text: $note, prompt: Text("备注").foregroundColor(Color(UIColor.label).opacity(0.55)))
-                                        .textInputAutocapitalization(.never)
-                                }
+                        // 备注单独一张卡：每个服务器存自己的备注
+                        //（磊哥 2026-12-03 修：以前是全局一份，添加
+                        // 新服务器时会把当前服务器的备注带过去）。
+                        VStack(spacing: 0) {
+                            editRow(icon: "note.text", color: .orange) {
+                                TextField("", text: $noteText, prompt: Text("备注").foregroundColor(Color(UIColor.label).opacity(0.55)))
+                                    .textInputAutocapitalization(.never)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 4)
-                            .glassCard(cornerRadius: 16)
                         }
-
-                        if !errorText.isEmpty {
-                            Text(errorText)
-                                .font(.footnote)
-                                .foregroundColor(.red)
-                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                        .glassCard(cornerRadius: 16)
 
                         Button {
                             Task { await runTest() }
@@ -3508,7 +3589,7 @@ struct AccountEditView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
                             } else {
-                                Text(adding ? "添加并登录" : (pass.isEmpty ? "保存" : "保存并重新登录"))
+                                Text(adding ? "添加并登录" : ((pass.isEmpty || pass == (targetEntry?.password ?? "")) ? "保存" : "保存并重新登录"))
                                     .font(.headline)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
@@ -3546,21 +3627,16 @@ struct AccountEditView: View {
                 if let editing {
                     server = editing.server
                     user = editing.username
+                    pass = editing.password
+                    noteText = editing.note
                 } else if !adding {
                     server = client.server
                     user = client.username
+                    pass = targetEntry?.password ?? ""
+                    noteText = targetEntry?.note ?? ""
                 }
             }
         }
-    }
-
-    /// The note is a single global value shown on the ACTIVE server's
-    /// card, so the note card only appears when adding (the new server
-    /// becomes active on login) or when editing the active entry.
-    private var showsNoteCard: Bool {
-        if adding { return true }
-        guard let editing else { return true }
-        return editing.id == client.activeServerId
     }
 
     private var targetEntry: SavedServer? {
@@ -3610,27 +3686,34 @@ struct AccountEditView: View {
 
     private func save() async {
         busy = true
-        errorText = ""
         do {
+            let savedId: String
             if adding {
                 try await client.login(server: server, username: user, password: pass)
+                savedId = client.activeServerId
             } else if let entry = targetEntry {
-                if pass.isEmpty {
-                    // No password typed: keep the saved login, just
-                    // move the address / username (verified inside).
+                if pass.isEmpty || pass == entry.password {
+                    // Password untouched (it is pre-filled from the
+                    // saved entry): keep the saved login, just move
+                    // the address / username (verified inside).
                     try await client.updateServerEntry(entry, server: server, username: user)
+                    savedId = client.savedServers.first(where: { $0.userId == entry.userId })?.id ?? entry.id
                 } else if entry.id == client.activeServerId {
                     try await client.login(server: server, username: user, password: pass)
+                    savedId = client.activeServerId
                 } else {
                     try await client.reloginServerEntry(entry, server: server, username: user, password: pass)
+                    savedId = client.savedServers.first(where: { $0.userId == entry.userId })?.id ?? entry.id
                 }
             } else {
                 try await client.login(server: server, username: user, password: pass)
+                savedId = client.activeServerId
             }
+            client.setNote(noteText, forId: savedId)
             onSaved()
             dismiss()
         } catch {
-            errorText = error.localizedDescription
+            showToast(error.localizedDescription, ok: false)
         }
         busy = false
     }
@@ -3759,7 +3842,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.90")
+                        Text("版本 2.91")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

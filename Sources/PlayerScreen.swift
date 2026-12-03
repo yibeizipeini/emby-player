@@ -2320,26 +2320,27 @@ struct PlayerScreen: View {
     // MARK: - Status pill (network speed / clock / battery), liquid glass
 
     private var statusText: some View {
-        HStack(spacing: 12) {
-            if !resolutionLabel.isEmpty {
-                Text(resolutionLabel)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(.white.opacity(0.18))
-                    .clipShape(Capsule())
-            }
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.down")
-                    .font(.caption).bold()
-                Text(speedText)
-            }
+        // 时间必须落在屏幕正中：网速和电量宽度不一样，自然排布
+        // 会把时间挤偏、两边不对称（磊哥 2026-12-03）。所以时间
+        // 独立居中，两侧各占等宽 110，网速靠左、电量靠右。
+        ZStack {
             Text(clockText)
-            HStack(spacing: 4) {
-                Image(systemName: batteryIcon)
-                Text(batteryText)
+            HStack {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.caption).bold()
+                    Text(speedText)
+                }
+                .frame(width: 110, alignment: .leading)
+                Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: batteryIcon)
+                    Text(batteryText)
+                }
+                .frame(width: 110, alignment: .trailing)
             }
         }
+        .frame(maxWidth: .infinity)
         .font(.caption).bold()
         .foregroundColor(.white.opacity(0.75))
     }
