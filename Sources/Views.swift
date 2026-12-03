@@ -707,7 +707,7 @@ struct WideRow: View {
                         // 链接在这一行两次点不动（值式、直达式都试过，
                         // 他 2026-11-30 在 v2.42 上实测仍点不进去）：与轮播
                         // 图同病，改点按手势 + 首页状态驱动导航，不再用链接
-                        WideCard(item: item)
+                        WideCard(item: item, onViewDetail: onSelect)
                             .contentShape(Rectangle())
                             .onTapGesture { onSelect?(item) }
                     }
@@ -727,6 +727,8 @@ struct WideCard: View {
     var fillsWidth: Bool = false
     // 全部页卡上的 ▶ 直达续播（行内不用）
     var onPlay: ((EmbyItem) -> Void)? = nil
+    // 长按菜单「查看详情」的去向（宿主给的导航回调，与点卡同路）
+    var onViewDetail: ((EmbyItem) -> Void)? = nil
     // 图优先 TMDB（服务器没有元数据图）：单集取该集剧照、电影取剧照图，
     // TMDB 没有才退回服务器图
     @State private var tmdbImage: URL?
@@ -801,7 +803,8 @@ struct WideCard: View {
             .aspectRatio(fillsWidth ? 16.0 / 9.0 : nil, contentMode: .fit)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .itemUserDataMenu(item: item, client: client)
+            .itemUserDataMenu(item: item, client: client, oneWayWatched: true,
+                              onViewDetail: onViewDetail == nil ? nil : { onViewDetail?(item) })
             Text(item.SeriesName ?? item.Name)
                 .font(.subheadline).bold()
                 .foregroundStyle(Color(UIColor.label))
@@ -930,7 +933,7 @@ struct WideGridView: View {
             ScrollView {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                     ForEach(items) { item in
-                        WideCard(item: item, fillsWidth: true, onPlay: onPlay)
+                        WideCard(item: item, fillsWidth: true, onPlay: onPlay, onViewDetail: onSelect)
                             .contentShape(Rectangle())
                             .onTapGesture { onSelect?(item) }
                     }
@@ -1243,8 +1246,12 @@ extension View {
     /// scroll containers; the system menu is presented in its own
     /// layer and is always fully visible. Actions post
     /// .userDataDidChange so lists refresh.
-    func itemUserDataMenu(item: EmbyItem, client: EmbyClient) -> some View {
-        self.modifier(ItemUserDataMenu(item: item, client: client))
+    func itemUserDataMenu(item: EmbyItem, client: EmbyClient, oneWayWatched: Bool = false,
+                          detailStyle: Bool = false, priorEpisodeIds: [String] = [],
+                          onViewDetail: (() -> Void)? = nil) -> some View {
+        self.modifier(ItemUserDataMenu(item: item, client: client, oneWayWatched: oneWayWatched,
+                                       detailStyle: detailStyle, priorEpisodeIds: priorEpisodeIds,
+                                       onViewDetail: onViewDetail))
     }
 }
 
@@ -1260,11 +1267,48 @@ extension View {
 private struct ItemUserDataMenu: ViewModifier {
     let item: EmbyItem
     let client: EmbyClient
+    /// 首页版（他 2026-12-03 20:51 选的方案 1）：固定单向
+    /// 「标记已观看」，点了只标已看、没有「标记未看」；已看完
+    /// 的卡片不显示这一项
+    var oneWayWatched: Bool = false
+    /// 详情页剧集版（他 2026-12-03 21:02 照参考图定、21:11
+    /// 修正）：同样单向「标记已观看」；第二项「清除播放进度」
+    /// 常驻显示、只清这一集的进度，没进度的置灰不可点；非首集
+    /// 再多一项「标记已观看到这集」
+    var detailStyle: Bool = false
+    /// 本集之前同季各集的 Id（不含本集）；非空才显示
+    /// 「标记已观看到这集」
+    var priorEpisodeIds: [String] = []
+    /// 首页继续观看卡专用（他 2026-12-03 21:18 加的）：非空时
+    /// 菜单第一项出「查看详情」，点了走宿主给的导航回调
+    var onViewDetail: (() -> Void)? = nil
 
     private var hasResume: Bool { item.resumeTicks > 0 }
+    private var oneWay: Bool { oneWayWatched || detailStyle }
 
     func body(content: Content) -> some View {
         content.contextMenu {
+            if let onViewDetail {
+                Button {
+                    onViewDetail()
+                } label: {
+                    Label("查看详情", systemImage: "info.circle")
+                }
+            }
+            if oneWay {
+                if item.UserData?.Played != true {
+                    Button {
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                            userInfo: ["itemId": item.Id, "action": "played"])
+                        Task {
+                            try? await client.setPlayed(itemId: item.Id, played: true)
+                            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                        }
+                    } label: {
+                        Label("标记已观看", systemImage: "checkmark.circle")
+                    }
+                }
+            } else {
             Button {
                 let target = item.UserData?.Played != true
                 // Optimistic (his complaint, 2026-12-01: "怎么还有
@@ -1282,7 +1326,23 @@ private struct ItemUserDataMenu: ViewModifier {
                 Label(item.UserData?.Played == true ? "标记未看" : "标记已看",
                       systemImage: item.UserData?.Played == true ? "eye.slash" : "checkmark.circle")
             }
-            if hasResume {
+            }
+            if detailStyle {
+                // 详情页版「清除播放进度」：常驻显示，没播放进度
+                // 时置灰不可点（他 2026-12-03 21:11 定的）；动作
+                // 只清这一集的进度，不走 clearResume 那套移出逻辑
+                Button {
+                    NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                        userInfo: ["itemId": item.Id, "action": "clearProgress"])
+                    Task {
+                        try? await client.clearProgress(itemId: item.Id)
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    Label("清除播放进度", systemImage: "arrow.counterclockwise.circle")
+                }
+                .disabled(!hasResume)
+            } else if hasResume {
                 Button(role: .destructive) {
                     NotificationCenter.default.post(name: .userDataDidChange, object: nil,
                         userInfo: ["itemId": item.Id, "action": "clearResume"])
@@ -1292,6 +1352,26 @@ private struct ItemUserDataMenu: ViewModifier {
                     }
                 } label: {
                     Label("移出继续观看", systemImage: "clock.badge.xmark")
+                }
+            }
+            if detailStyle && !priorEpisodeIds.isEmpty {
+                Button {
+                    // 本集连同之前同季各集一起标已看：先逐集发
+                    // 乐观更新（详情页就地打勾），再逐集写服务器，
+                    // 最后发一次无参通知整页对账重拉
+                    let ids = priorEpisodeIds + [item.Id]
+                    for id in ids {
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                            userInfo: ["itemId": id, "action": "played"])
+                    }
+                    Task {
+                        for id in ids {
+                            try? await client.setPlayed(itemId: id, played: true)
+                        }
+                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+                    }
+                } label: {
+                    Label("标记已观看到这集", systemImage: "checkmark.circle.fill")
                 }
             }
         }
@@ -1547,7 +1627,7 @@ struct DetailView: View {
                 switch action {
                 case "played": episodes[idx].UserData?.Played = true
                 case "unplayed": episodes[idx].UserData?.Played = false
-                case "clearResume":
+                case "clearResume", "clearProgress":
                     episodes[idx].UserData?.PlaybackPositionTicks = 0
                     episodes[idx].UserData?.PlayedPercentage = 0
                 default: break
@@ -2496,6 +2576,15 @@ struct DetailView: View {
         return episodes.filter { $0.ParentIndexNumber == s }
     }
 
+    /// Ids of the same-season episodes before `ep` (excluding
+    /// `ep` itself), for the long-press menu's「标记已观看到这集」
+    /// (his pick, 2026-12-03 21:02). Empty for the season's first
+    /// episode — that menu item only appears from episode 2 on.
+    private func priorEpisodeIds(of ep: EmbyItem) -> [String] {
+        guard let n = ep.IndexNumber else { return [] }
+        return shownEpisodes.filter { ($0.IndexNumber ?? Int.max) < n }.map { $0.Id }
+    }
+
     /// One-shot per detail load: slide the episode strip so the
     /// resume episode sits at its leading edge (he 2026-12-01:
     /// entering the page should jump straight to the episode being
@@ -2629,7 +2718,7 @@ struct DetailView: View {
                                 Button {
                                     playItem = ep
                                 } label: {
-                                    EpisodeCard(episode: ep)
+                                    EpisodeCard(episode: ep, priorEpisodeIds: priorEpisodeIds(of: ep))
                                 }
                                 .buttonStyle(.plain)
                                 .id(ep.Id)
@@ -3242,6 +3331,9 @@ struct TMDBWorkCell: View {
 struct EpisodeCard: View {
     @EnvironmentObject var client: EmbyClient
     let episode: EmbyItem
+    /// 本集之前同季各集的 Id（详情页传入），给长按菜单的
+    /// 「标记已观看到这集」用；默认空 = 不显示该项
+    var priorEpisodeIds: [String] = []
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
@@ -3296,7 +3388,8 @@ struct EpisodeCard: View {
                         .padding(5)
                 }
             }
-            .itemUserDataMenu(item: episode, client: client)
+            .itemUserDataMenu(item: episode, client: client, oneWayWatched: true,
+                              detailStyle: true, priorEpisodeIds: priorEpisodeIds)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.caption).bold()
@@ -4012,7 +4105,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.95")
+                        Text("版本 2.96")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

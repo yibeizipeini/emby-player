@@ -2445,6 +2445,7 @@ struct PlayerScreen: View {
             Text(clockText)
             HStack(spacing: 4) {
                 Image(systemName: batteryIcon)
+                    .foregroundColor(batteryColor)
                 Text(batteryText)
             }
         }
@@ -2467,6 +2468,16 @@ struct PlayerScreen: View {
 
     private var batteryText: String {
         batteryLevel >= 0 ? "\(Int(batteryLevel * 100))%" : "--"
+    }
+
+    /// 电池图标颜色（他 2026-12-03 20:34 定的）：充电中绿色、
+    /// 低于 20% 红色、其余跟随状态条的白色；充电优先于低电量。
+    /// 只染图标，百分比数字不动
+    private var batteryColor: Color {
+        let state = UIDevice.current.batteryState
+        if state == .charging || state == .full { return .green }
+        if batteryLevel >= 0, batteryLevel < 0.20 { return .red }
+        return .white.opacity(0.75)
     }
 
     private var batteryIcon: String {
@@ -2653,18 +2664,28 @@ struct PlayerScreen: View {
         // No session id yet -> skip this tick; a bare report is
         // exactly what the server 400s (2026-12-03 log).
         guard let sid = progress.box.playSessionId else { return }
-        let ticks = Int64(max(0, progress.box.seconds) * 10_000_000)
+        let ticks = Int64(max(0, reportSeconds()) * 10_000_000)
+        PLog.add(.player, "report progress ticks=\(ticks)")
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
                               isPaused: !coordinator.state.isPlaying,
                               sessionId: sid)
     }
 
+    /// 上报用的位置秒数：优先播放器此刻的真实位置，计数器
+    /// （onPlay 回调喂的 box.seconds）只作兜底——自动连播接管
+    /// 预取文件时计数器曾停在 0，上报出去的位置就是 0
+    private func reportSeconds() -> Double {
+        let live = coordinator.playerLayer?.currentPosition ?? 0
+        return live > 0 ? live : progress.box.seconds
+    }
+
     private func reportStopped() {
         let box = progress.box
         guard !box.stoppedReported else { return }
         box.stoppedReported = true
-        let ticks = Int64(max(0, box.seconds) * 10_000_000)
+        let ticks = Int64(max(0, reportSeconds()) * 10_000_000)
+        PLog.add(.player, "report stopped ticks=\(ticks)")
         let itemId = currentItem.Id
         if let sid = box.playSessionId {
             client.reportStopped(itemId: itemId, positionTicks: ticks,

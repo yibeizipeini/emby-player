@@ -1035,6 +1035,16 @@ public final class MPVPlayerViewController: UIViewController {
 
 public final class MPVPlayerLayer: MPVEngineDelegate {
     public private(set) var url: URL?
+
+    /// 播放器此刻的真实位置（直接读 mpv 的 time-pos）。上报
+    /// 进度时用它兜底：自动连播接管预取文件的路径下，onPlay
+    /// 回调喂给上报计数器的秒数曾停在 0（2026-12-03 20:42
+    /// 实测：退出上报发了、服务器也收了，但位置写的是 0，
+    /// 等于没记），不能只信计数器
+    public var currentPosition: TimeInterval {
+        guard fileLoaded else { return 0 }
+        return viewController.getDouble("time-pos")
+    }
     public let player: MPVPlayer
     public private(set) var state: MPVPlayerState = .initialized {
         didSet {

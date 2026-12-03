@@ -626,6 +626,32 @@ final class EmbyClient: ObservableObject {
         return ticks
     }
 
+    /// 清除播放进度（详情页剧集长按菜单，他 2026-12-03 21:11
+    /// 定的）：只把这一集的播放位置清零，其余用户数据（已看
+    /// 标记、收藏、播放次数）原样保留；不走 HideFromResume、
+    /// 不标已看。进度归零后这一集自然退出继续观看。
+    func clearProgress(itemId: String) async throws {
+        let ud = (try? await fetchItemDetail(id: itemId))?.UserData
+        var payload: [String: Any] = [
+            "Played": ud?.Played ?? false,
+            "PlaybackPositionTicks": 0,
+            "PlayedPercentage": 0,
+        ]
+        if let fav = ud?.IsFavorite { payload["IsFavorite"] = fav }
+        if let pc = ud?.PlayCount { payload["PlayCount"] = pc }
+        if let lpd = ud?.LastPlayedDate { payload["LastPlayedDate"] = lpd }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/UserData", method: "POST", body: body)
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(code) else {
+            PLog.error(.player, "clearProgress \(itemId) failed http=\(code)")
+            throw NSError(domain: "EmbyPlayer", code: code,
+                          userInfo: [NSLocalizedDescriptionKey: "清除播放进度失败"])
+        }
+        PLog.add(.player, "clearProgress \(itemId) ok http=\(code)")
+    }
+
     // MARK: - Library
 
     func fetchViews() async throws -> [EmbyItem] {
