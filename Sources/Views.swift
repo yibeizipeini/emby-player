@@ -3731,6 +3731,7 @@ struct SettingsView: View {
     // (logUploadStatus state deleted with its row label, 2026-12-02)
     @State private var cacheSizeText: String = "计算中"
     @State private var toastText: String?
+    @State private var toastOK = true
     @State private var secretEditor: SecretKind?
 
     var body: some View {
@@ -3807,7 +3808,7 @@ struct SettingsView: View {
                             let token = logUploadToken.trimmingCharacters(in: .whitespacesAndNewlines)
                             Task {
                                 let ok = await LogUploader.upload(token: token)
-                                showToast(ok ? "已上传" : "上传失败")
+                                showToast(ok ? "已上传" : "上传失败", ok: ok)
                             }
                         } label: {
                             HStack(spacing: 12) {
@@ -3842,7 +3843,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.92")
+                        Text("版本 2.93")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -3865,7 +3866,10 @@ struct SettingsView: View {
         .overlay(alignment: .top) {
             if let toastText {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
+                    // 失败要红叉（磊哥 2026-12-03：日志上传失败
+                    // 提示红色的 X），别再一律对勾。
+                    Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(toastOK ? Color(UIColor.label) : .red)
                     Text(toastText)
                         .font(.subheadline).bold()
                 }
@@ -3919,7 +3923,8 @@ struct SettingsView: View {
     /// 顶部弹出胶囊回执（磊哥 2026-12-02 定的，取代按钮文字
     /// 变「已清除」还一直挂着的旧做法）：弹一下，2 秒自动收；
     /// 清除缓存、清空日志共用同一个。
-    private func showToast(_ text: String) {
+    private func showToast(_ text: String, ok: Bool = true) {
+        toastOK = ok
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             toastText = text
         }

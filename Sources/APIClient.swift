@@ -866,13 +866,43 @@ final class EmbyClient: ObservableObject {
         return pool.max { score($0) < score($1) }
     }
 
-    func directStreamURL(_ item: EmbyItem) -> URL {
+    /// The relay URL: Emby fetches the file itself and re-serves
+    /// it through /Videos/stream. Always available, but the data
+    /// path runs through the server — for STRM libraries that
+    /// means the server's own fetch can time out and kill
+    /// playback (2026-12-03 《Doctor X》: Emby's fetch to the
+    /// OpenList link timed out, stream endpoint returned 500,
+    /// black screen at 0 B/s).
+    func relayStreamURL(_ item: EmbyItem) -> URL {
         var s = "\(base)/Videos/\(item.Id)/stream"
         s += "?UserId=\(userId)&DeviceId=\(deviceId)&api_key=\(token)&Static=true"
         if let msId = bestMediaSource(for: item)?.Id {
             s += "&MediaSourceId=\(msId)"
         }
         return URL(string: s)!
+    }
+
+    /// When the chosen source is itself a remote http(s) file
+    /// (STRM items: the source Path IS the real link, e.g. an
+    /// OpenList /d/ URL), hand that link to the player directly
+    /// and skip the Emby relay entirely (his call, 2026-12-03
+    /// 「改了吧」). The phone then pulls from the CDN itself;
+    /// Emby only keeps metadata and progress reporting. A Path
+    /// on the server's own host, or a non-URL path, keeps the
+    /// relay URL.
+    func remoteDirectURL(_ item: EmbyItem) -> URL? {
+        guard let path = bestMediaSource(for: item)?.Path,
+              let u = URL(string: path),
+              let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = u.host,
+              host != URL(string: base)?.host else { return nil }
+        return u
+    }
+
+    func directStreamURL(_ item: EmbyItem) -> URL {
+        if let u = remoteDirectURL(item) { return u }
+        return relayStreamURL(item)
     }
 
     /// Detail-page prewarm (his pick, 2026-12-02): fetch the first

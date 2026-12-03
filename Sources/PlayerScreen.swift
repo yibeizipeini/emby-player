@@ -236,6 +236,12 @@ struct PlayerScreen: View {
     // Custom chrome state: every control is ours, rendered in liquid glass
     // over the bare MPVPlayerView (video only, no built-in toolbar).
     @State private var playerState: MPVPlayerState = .initialized
+    /// Direct-link playback safety net (2026-12-03): if the
+    /// remote direct URL fails BEFORE the first ready frame,
+    /// retry that one item through the Emby relay URL. Keyed by
+    /// item id so episode switches start clean on direct again.
+    @State private var relayFallbackItemId: String?
+    @State private var readyItemId: String?
     @State private var currentTime: Double = 0
     @State private var totalTime: Double = 0
     @State private var bufferedTime: Double = 0
@@ -352,6 +358,17 @@ struct PlayerScreen: View {
         return o
     }
 
+    /// What the player actually loads: the source's own remote
+    /// link when there is one (STRM libraries), the Emby relay
+    /// otherwise — or after a direct-link failure (see the
+    /// fallback in onStateChanged).
+    private var playURL: URL {
+        if relayFallbackItemId == currentItem.Id {
+            return client.relayStreamURL(currentItem)
+        }
+        return client.directStreamURL(currentItem)
+    }
+
     private var isPlaying: Bool { coordinator.state.isPlaying }
     private var isBuffering: Bool {
         playerState == .buffering || playerState == .preparing || playerState == .initialized
@@ -369,14 +386,22 @@ struct PlayerScreen: View {
             // handled by MPVPlayerView.updateUIViewController ->
             // makeView -> playerLayer.set(url:).
             MPVPlayerView(coordinator: coordinator,
-                          url: client.directStreamURL(currentItem),
+                          url: playURL,
                           options: options)
                 .onStateChanged { _, state in
                     playerState = state
                     PLog.add(.player, "state=\(stateName(state))")
                     if state == .readyToPlay {
+                        readyItemId = currentItem.Id
                         reloadTracks()
                         reloadTracksSoon()
+                    }
+                    if state == .error,
+                       readyItemId != currentItem.Id,
+                       relayFallbackItemId != currentItem.Id,
+                       client.remoteDirectURL(currentItem) != nil {
+                        PLog.error(.player, "direct link failed before first frame, falling back to relay for \(currentItem.Id)")
+                        relayFallbackItemId = currentItem.Id
                     }
                     if state == .playedToTheEnd {
                         autoPlayNext()
