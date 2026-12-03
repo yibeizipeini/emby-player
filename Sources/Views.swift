@@ -3318,6 +3318,7 @@ struct AccountView: View {
             if let toastText {
                 HStack(spacing: 6) {
                     Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(toastOK ? .green : .red)
                     Text(toastText)
                         .font(.subheadline).bold()
                 }
@@ -3605,6 +3606,7 @@ struct AccountEditView: View {
                 if let toastText {
                     HStack(spacing: 6) {
                         Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundColor(toastOK ? .green : .red)
                         Text(toastText)
                             .font(.subheadline).bold()
                     }
@@ -3869,7 +3871,7 @@ struct SettingsView: View {
                     // 失败要红叉（磊哥 2026-12-03：日志上传失败
                     // 提示红色的 X），别再一律对勾。
                     Image(systemName: toastOK ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(toastOK ? Color(UIColor.label) : .red)
+                        .foregroundColor(toastOK ? .green : .red)
                     Text(toastText)
                         .font(.subheadline).bold()
                 }

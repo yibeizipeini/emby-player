@@ -397,7 +397,12 @@ final class EmbyClient: ObservableObject {
         let srv = normalizedServer(rawServer)
         // Preserve the entry's base shape (with or without "/emby").
         let newBase = entry.base.hasSuffix("/emby") ? srv + "/emby" : srv
-        var req = URLRequest(url: URL(string: newBase + "/Users/Me")!)
+        // NOT /Users/Me: his self-hosted Emby 4.10.2.0 500s on it
+        // (server-side FormatException parsing "Me" as a Guid —
+        // Emby log 2026-12-03 17:47, the app then misleadingly
+        // reported 登录已失效 while the password login worked).
+        // The real user id is a Guid and validates the same token.
+        var req = URLRequest(url: URL(string: newBase + "/Users/\(entry.userId)")!)
         req.setValue(authHeaderValue(), forHTTPHeaderField: "X-Emby-Authorization")
         req.setValue(entry.token, forHTTPHeaderField: "X-Emby-Token")
         let (_, resp) = try await URLSession.shared.data(for: req)
