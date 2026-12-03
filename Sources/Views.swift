@@ -3994,7 +3994,14 @@ struct SettingsView: View {
     @State private var cacheSizeText: String = "计算中"
     @State private var toastText: String?
     @State private var toastOK = true
-    @State private var secretEditor: SecretKind?
+    // 自定义 TMDB API（磊哥 2026-12-03 照参考图定的新样式）：
+    // 开关行 + 打开后展开地址/Key/测试连接并保存，不要旧的小窗了。
+    @AppStorage("tmdb_custom_enabled") private var tmdbCustomEnabled = false
+    @AppStorage("tmdb_api_base") private var tmdbApiBase = "https://api.themoviedb.org"
+    @State private var tmdbBaseDraft = ""
+    @State private var tmdbKeyDraft = ""
+    @State private var tmdbTesting = false
+    @State private var tmdbDraftsReady = false
 
     var body: some View {
         ZStack {
@@ -4037,7 +4044,53 @@ struct SettingsView: View {
 
                     sectionHeader("数据")
                     VStack(spacing: 0) {
-                        secretRow(kind: .tmdb)
+                        HStack(spacing: 12) {
+                            Text("自定义 TMDB API")
+                                .foregroundStyle(Color(UIColor.label))
+                            Spacer()
+                            Toggle("", isOn: $tmdbCustomEnabled)
+                                .labelsHidden()
+                        }
+                        .padding(14)
+                        if tmdbCustomEnabled {
+                            Divider()
+                            HStack(spacing: 12) {
+                                Text("API 地址")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                TextField("", text: $tmdbBaseDraft)
+                                    .multilineTextAlignment(.trailing)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .keyboardType(.URL)
+                                    .foregroundStyle(Color(UIColor.label))
+                            }
+                            .padding(14)
+                            Divider()
+                            HStack(spacing: 12) {
+                                Text("API Key")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                TextField("请输入 API Key", text: $tmdbKeyDraft)
+                                    .multilineTextAlignment(.trailing)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .foregroundStyle(Color(UIColor.label))
+                            }
+                            .padding(14)
+                            Divider()
+                            Button {
+                                testAndSaveTMDB()
+                            } label: {
+                                Text("测试连接并保存")
+                                    .frame(maxWidth: .infinity)
+                                    .foregroundStyle(Color(UIColor.label))
+                                    .padding(14)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(tmdbTesting)
+                        }
                     }
                     .glassCard(cornerRadius: 16)
 
@@ -4058,8 +4111,9 @@ struct SettingsView: View {
                             .buttonStyle(.plain)
                             Divider().padding(.leading, 56)
                         }
-                        secretRow(kind: .logToken)
-                        Divider().padding(.leading, 56)
+                        // 日志上传令牌的设置行已移除（磊哥 2026-12-03）：
+                        // 令牌值仍留在本机存储里，「上传日志」照常用它，
+                        // 只是设置页不再有这一行。
                         Button {
                             // No status text on the row (he 2026-12-02:
                             // 「右边提示删除了」); the result goes to
@@ -4105,7 +4159,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.96")
+                        Text("版本 2.97")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -4144,25 +4198,36 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
-        .onAppear { refreshLogFile(); refreshCacheSize() }
-        .overlay {
-            ZStack {
-                if secretEditor != nil {
-                    Color.black.opacity(0.35)
-                        .ignoresSafeArea()
-                        .onTapGesture { secretEditor = nil }
-                        .transition(.opacity)
-                }
-                if let kind = secretEditor {
-                    SecretEditorSheet(title: kind.title, hint: kind.hint, initial: secretValue(kind),
-                                      onSave: { value in setSecret(kind, value) },
-                                      onClose: { secretEditor = nil })
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                }
-            }
-            .zIndex(1)
+        .onAppear { refreshLogFile(); refreshCacheSize(); initTMDBDrafts() }
+    }
+
+    private func initTMDBDrafts() {
+        guard !tmdbDraftsReady else { return }
+        tmdbDraftsReady = true
+        // 开关从没存过时（旧版升上来的）：已经填过密钥就算打开，
+        // 别让升级把他现成的 TMDB 配置关掉。
+        if UserDefaults.standard.object(forKey: "tmdb_custom_enabled") == nil {
+            tmdbCustomEnabled = !tmdbApiKey.isEmpty
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: secretEditor)
+        tmdbBaseDraft = tmdbApiBase.isEmpty ? "https://api.themoviedb.org" : tmdbApiBase
+        tmdbKeyDraft = tmdbApiKey
+    }
+
+    private func testAndSaveTMDB() {
+        let base = tmdbBaseDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = tmdbKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        tmdbTesting = true
+        Task {
+            let ok = await TMDBClient.shared.verify(key: key, base: base)
+            tmdbTesting = false
+            if ok {
+                tmdbApiKey = key
+                tmdbApiBase = base.isEmpty ? "https://api.themoviedb.org" : base
+                showToast("已保存")
+            } else {
+                showToast("连接失败", ok: false)
+            }
+        }
     }
 
     private func refreshCacheSize() {
@@ -4304,156 +4369,4 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    // MARK: Secrets （两处密钥改成点开小窗输入，磊哥 2026-12-02）
-
-    private enum SecretKind: String, Identifiable {
-        case tmdb, logToken
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .tmdb: return "TMDB API 密钥"
-            case .logToken: return "日志上传令牌"
-            }
-        }
-        var iconColor: Color {
-            switch self {
-            case .tmdb: return .orange
-            case .logToken: return .purple
-            }
-        }
-        var hint: String {
-            switch self {
-            case .tmdb: return "用于拉取TMDB海报和剧照，粘贴后保存。"
-            case .logToken: return "上传日志时服务器核对的口令，粘贴后点保存。"
-            }
-        }
-    }
-
-    private func secretValue(_ kind: SecretKind) -> String {
-        switch kind {
-        case .tmdb: return tmdbApiKey
-        case .logToken: return logUploadToken
-        }
-    }
-
-    private func setSecret(_ kind: SecretKind, _ value: String) {
-        switch kind {
-        case .tmdb: tmdbApiKey = value
-        case .logToken: logUploadToken = value
-        }
-    }
-
-    private func secretRow(kind: SecretKind) -> some View {
-        Button {
-            secretEditor = kind
-        } label: {
-            HStack(spacing: 12) {
-                settingsIcon("key", kind.iconColor)
-                Text(kind.title)
-                    .foregroundStyle(Color(UIColor.label))
-                Spacer()
-                Text(secretValue(kind).isEmpty ? "未设置" : "已设置")
-                    .foregroundStyle(Color(UIColor.secondaryLabel))
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color(UIColor.tertiaryLabel))
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-}
-
-/// 密钥编辑小窗：点设置里的密钥行弹出来，里面一个输入框
-/// （带小眼睛可看明文）、保存/取消，已有值时还能清除。
-/// 密钥编辑改悬浮窗口（磊哥 2026-12-02 看截图定的：不要贴底
-/// sheet，要居中浮起的小窗）——半透明遮罩 + 居中卡片，点遮罩取消
-private struct SecretEditorSheet: View {
-    let title: String
-    let hint: String
-    let initial: String
-    let onSave: (String) -> Void
-    let onClose: () -> Void
-    @State private var draft: String
-    @State private var reveal = false
-
-    init(title: String, hint: String, initial: String, onSave: @escaping (String) -> Void, onClose: @escaping () -> Void) {
-        self.title = title
-        self.hint = hint
-        self.initial = initial
-        self.onSave = onSave
-        self.onClose = onClose
-        _draft = State(initialValue: initial)
-    }
-
-    var body: some View {
-        // Card only — the dim lives in the presenting overlay
-        // with its OWN opacity-only transition. It used to sit
-        // inside this view, where the sheet's scale transition
-        // shrank the full-screen dim along with the card and
-        // the screen edges (top first) flashed undimmed while
-        // opening (his recording, 2026-12-02 21:56: 顶部会闪一下).
-        VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center) {
-                    headerButton("取消") { onClose() }
-                    Spacer()
-                    Text(title)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer()
-                    headerButton("保存") {
-                        onSave(draft.trimmingCharacters(in: .whitespacesAndNewlines))
-                        onClose()
-                    }
-                }
-                HStack(spacing: 8) {
-                    Group {
-                        if reveal {
-                            TextField("", text: $draft)
-                        } else {
-                            SecureField("", text: $draft)
-                        }
-                    }
-                    .font(.body.monospaced())
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    Button { reveal.toggle() } label: {
-                        Image(systemName: reveal ? "eye.slash" : "eye")
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(12)
-                .glassCard(cornerRadius: 12)
-                Text(hint)
-                    .font(.footnote)
-                    .foregroundStyle(Color(UIColor.secondaryLabel))
-                // No 「清除密钥」 button: he had it removed from
-                // BOTH secret editors (2026-12-03 00:27) — this
-                // sheet is shared by the TMDB key and the log
-                // token, so one removal covers both. Clearing is
-                // still possible by emptying the field and saving.
-            }
-            .padding(20)
-            .frame(maxWidth: 340)
-            .background(Color(UIColor.systemBackground), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .shadow(color: .black.opacity(0.28), radius: 26, x: 0, y: 12)
-            .padding(.horizontal, 24)
-            .onTapGesture {}
-    }
-
-    private func headerButton(_ text: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Color(UIColor.label))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color(UIColor.label).opacity(0.08), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
 }

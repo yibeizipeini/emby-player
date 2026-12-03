@@ -1241,15 +1241,31 @@ actor TMDBClient {
     }
 
     private var apiKey: String {
-        (UserDefaults.standard.string(forKey: "tmdb_api_key") ?? "")
+        let ud = UserDefaults.standard
+        // 「自定义 TMDB API」开关关掉时不用密钥（磊哥 2026-12-03
+        // 新样式）；开关从没存过时按旧行为：存了密钥就算开。
+        if let flag = ud.object(forKey: "tmdb_custom_enabled") as? Bool, !flag { return "" }
+        return (ud.string(forKey: "tmdb_api_key") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 自定义 TMDB API 地址拼上 /3（设置里可改，默认官方地址）。
+    private var apiBase3: String {
+        let raw = (UserDefaults.standard.string(forKey: "tmdb_api_base") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = raw.isEmpty ? "https://api.themoviedb.org" : raw
+        if base.hasSuffix("/") { base = String(base.dropLast()) }
+        return base + "/3"
+    }
+
     /// Checks a candidate key against TMDB's configuration endpoint.
-    func verify(key: String) async -> Bool {
+    func verify(key: String, base: String) async -> Bool {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        var b = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if b.isEmpty { b = "https://api.themoviedb.org" }
+        if b.hasSuffix("/") { b = String(b.dropLast()) }
         guard !k.isEmpty,
-              let url = URL(string: "https://api.themoviedb.org/3/configuration?api_key=\(k)") else { return false }
+              let url = URL(string: "\(b)/3/configuration?api_key=\(k)") else { return false }
         guard let (_, resp) = try? await URLSession.shared.data(from: url) else { return false }
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
@@ -1264,7 +1280,7 @@ actor TMDBClient {
     /// Backdrop stills for a TMDB title (TMDB detail page).
     func fetchStills(mediaType: String, tmdbId: Int) async -> [URL] {
         guard !apiKey.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1277,7 +1293,7 @@ actor TMDBClient {
     /// Season list for a TMDB series (TMDB detail page).
     func fetchSeasons(tmdbId: Int) async -> [TMDBSeason] {
         guard !apiKey.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)")
+        var comps = URLComponents(string: "\(apiBase3)/tv/\(tmdbId)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url, let data = await tmdbData(for: url),
@@ -1294,7 +1310,7 @@ actor TMDBClient {
     /// Episode list for one TMDB season (TMDB detail page).
     func fetchEpisodes(tmdbId: Int, season: Int) async -> [TMDBEpisode] {
         guard !apiKey.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(season)")
+        var comps = URLComponents(string: "\(apiBase3)/tv/\(tmdbId)/season/\(season)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url, let data = await tmdbData(for: url),
@@ -1328,7 +1344,7 @@ actor TMDBClient {
     /// widest zh logo first, then en, then language-less.
     func fetchLogoById(mediaType: String, tmdbId: Int) async -> URL? {
         guard !apiKey.isEmpty else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1348,7 +1364,7 @@ actor TMDBClient {
     func fetchWorkMeta(mediaType: String, tmdbId: Int) async -> TMDBWorkMeta {
         var meta = TMDBWorkMeta()
         guard !apiKey.isEmpty else { return meta }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url, let data = await tmdbData(for: url),
@@ -1411,7 +1427,7 @@ actor TMDBClient {
     }
 
     private func personJSON(tmdbId: Int, language: String) async -> [String: Any]? {
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/person/\(tmdbId)")
+        var comps = URLComponents(string: "\(apiBase3)/person/\(tmdbId)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: language)]
         guard let url = comps?.url,
@@ -1428,7 +1444,7 @@ actor TMDBClient {
     /// tap enters a detail page either way).
     func fetchTrendingMovies() async -> [TMDBWork] {
         guard !apiKey.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/trending/movie/week")
+        var comps = URLComponents(string: "\(apiBase3)/trending/movie/week")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url, let data = await tmdbData(for: url),
@@ -1464,7 +1480,7 @@ actor TMDBClient {
         var pool: [TMDBWork] = []
         for mediaType in ["movie", "tv"] {
             for page in 1...2 {
-                var comps = URLComponents(string: "https://api.themoviedb.org/3/discover/\(mediaType)")
+                var comps = URLComponents(string: "\(apiBase3)/discover/\(mediaType)")
                 comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                                      URLQueryItem(name: "language", value: "zh-CN"),
                                      URLQueryItem(name: "sort_by", value: "popularity.desc"),
@@ -1505,7 +1521,7 @@ actor TMDBClient {
     func searchWorks(query: String) async -> [TMDBWork] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty, !q.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/multi")
+        var comps = URLComponents(string: "\(apiBase3)/search/multi")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN"),
                              URLQueryItem(name: "query", value: q)]
@@ -1537,7 +1553,7 @@ actor TMDBClient {
     func fetchPersonCredits(tmdbId: Int) async -> [TMDBWork] {
         if let hit = personCreditsCache[tmdbId] { return hit }
         guard !apiKey.isEmpty else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/person/\(tmdbId)/combined_credits")
+        var comps = URLComponents(string: "\(apiBase3)/person/\(tmdbId)/combined_credits")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url,
@@ -1579,7 +1595,7 @@ actor TMDBClient {
     /// carry (e.g. server-sourced cast): search TMDB by name.
     func searchPersonId(name: String) async -> Int? {
         guard !apiKey.isEmpty else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/person")
+        var comps = URLComponents(string: "\(apiBase3)/search/person")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "query", value: name),
                              URLQueryItem(name: "language", value: "zh-CN"),
@@ -1604,7 +1620,7 @@ actor TMDBClient {
         // 封面就一直黑（继续观看点进来先拿单集条目渲染的那一下）
         let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
         guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1637,7 +1653,7 @@ actor TMDBClient {
         guard let tmdbId = await tmdbId(for: item) else { return nil }
         if let hit = externalIdCache[tmdbId] { return hit }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/external_ids")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/external_ids")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1671,7 +1687,7 @@ actor TMDBClient {
         guard item.type == "Movie" || item.type == "Series" else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1711,7 +1727,7 @@ actor TMDBClient {
         guard item.type == "Movie" || item.type == "Series" else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1749,7 +1765,7 @@ actor TMDBClient {
               let seriesName = item.SeriesName, !seriesName.isEmpty,
               let s = item.ParentIndexNumber, let e = item.IndexNumber else { return nil }
         guard let tmdbId = await searchId(mediaType: "tv", name: seriesName, year: nil) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(s)/episode/\(e)/images")
+        var comps = URLComponents(string: "\(apiBase3)/tv/\(tmdbId)/season/\(s)/episode/\(e)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1784,7 +1800,7 @@ actor TMDBClient {
         // 封面就一直黑（继续观看点进来先拿单集条目渲染的那一下）
         let searchName = (item.type == "Episode" ? item.SeriesName : nil) ?? item.Name
         guard let tmdbId = await searchId(mediaType: mediaType, name: searchName, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1822,7 +1838,7 @@ actor TMDBClient {
     }
 
     private func searchOnce(mediaType: String, name: String, year: Int?) async -> Int? {
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/\(mediaType)")
+        var comps = URLComponents(string: "\(apiBase3)/search/\(mediaType)")
         var q = [URLQueryItem(name: "api_key", value: apiKey),
                  URLQueryItem(name: "query", value: name),
                  URLQueryItem(name: "language", value: "zh-CN"),
@@ -1840,7 +1856,7 @@ actor TMDBClient {
     }
 
     private func credits(mediaType: String, tmdbId: Int) async -> [EmbyPerson] {
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/credits")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/credits")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey),
                              URLQueryItem(name: "language", value: "zh-CN")]
         guard let url = comps?.url,
@@ -1885,7 +1901,7 @@ actor TMDBClient {
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return [] }
         let endpoint = mediaType == "movie" ? "release_dates" : "content_ratings"
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/\(endpoint)")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/\(endpoint)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1924,7 +1940,7 @@ actor TMDBClient {
         guard !apiKey.isEmpty else { return nil }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return nil }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -1945,7 +1961,7 @@ actor TMDBClient {
         guard let tmdbId = await searchId(mediaType: "tv", name: item.Name, year: item.ProductionYear) else { return [:] }
         var out: [Int: Double] = [:]
         for season in seasons {
-            var comps = URLComponents(string: "https://api.themoviedb.org/3/tv/\(tmdbId)/season/\(season)")
+            var comps = URLComponents(string: "\(apiBase3)/tv/\(tmdbId)/season/\(season)")
             comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
             guard let url = comps?.url,
                   let data = await tmdbData(for: url),
@@ -1971,7 +1987,7 @@ actor TMDBClient {
         guard !apiKey.isEmpty else { return [] }
         let mediaType = item.type == "Movie" ? "movie" : "tv"
         guard let tmdbId = await searchId(mediaType: mediaType, name: item.Name, year: item.ProductionYear) else { return [] }
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/images")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/images")
         comps?.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
         guard let url = comps?.url,
               let data = await tmdbData(for: url),
@@ -2013,7 +2029,7 @@ actor TMDBClient {
     }
 
     private func videos(mediaType: String, tmdbId: Int, language: String?) async -> [(name: String, url: String)] {
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/\(mediaType)/\(tmdbId)/videos")
+        var comps = URLComponents(string: "\(apiBase3)/\(mediaType)/\(tmdbId)/videos")
         var q = [URLQueryItem(name: "api_key", value: apiKey)]
         if let language { q.append(URLQueryItem(name: "language", value: language)) }
         comps?.queryItems = q
