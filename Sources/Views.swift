@@ -191,13 +191,14 @@ struct ItemDestination: View {
 enum HomeGridRoute: Hashable {
     case resume(title: String, items: [EmbyItem])
     case library(title: String, libraryId: String)
-    case favorites(title: String, items: [EmbyItem])
+    case favorites(title: String, items: [EmbyItem], locals: [LocalWorkMark])
 }
 
 struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
     @State private var resume: [EmbyItem] = []
     @State private var favorites: [EmbyItem] = []
+    @State private var localFavorites: [LocalWorkMark] = []
     @State private var latest: [EmbyItem] = []
     // 首页分区改用服务器自己的分类（媒体库）名与顺序（他 2026-11-30 要求），
     // 不再用写死的「最新电影 / 最新剧集 / 热门推荐」
@@ -253,16 +254,19 @@ struct HomeView: View {
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
+            .navigationDestination(for: TMDBWork.self) { work in
+                DetailView(tmdbWork: work)
+            }
             .navigationDestination(for: HomeGridRoute.self) { route in
                 switch route {
                 case .resume(let title, let items):
                     WideGridView(title: title, items: items,
                                  onSelect: { homePath.append($0) },
                                  onPlay: { homePlayItem = $0 })
-                case .favorites(let title, let items):
-                    WideGridView(title: title, items: items,
-                                 onSelect: { homePath.append($0) },
-                                 onPlay: { homePlayItem = $0 })
+                case .favorites(let title, let items, let locals):
+                    FavoritesGridView(title: title, items: items, locals: locals,
+                                      onSelect: { homePath.append($0) },
+                                      onSelectLocal: { homePath.append($0) })
                 case .library(let title, let libraryId):
                     PosterGridView(title: title,
                                    loader: { try await client.fetchLatestInLibrary(parentId: libraryId, limit: 60) },
@@ -416,10 +420,10 @@ struct HomeView: View {
         if !resume.isEmpty {
             WideRow(title: "继续观看", items: resume, onPlay: { homePlayItem = $0 }) { homePath.append($0) }
         }
-        if !favorites.isEmpty {
-            PosterRow(title: "我的收藏", items: favorites, gridTitle: "我的收藏", libraryId: "",
-                      gridRoute: .favorites(title: "我的收藏", items: favorites),
-                      onSelect: { homePath.append($0) })
+        if !favorites.isEmpty || !localFavorites.isEmpty {
+            FavoritesRow(serverItems: favorites, localMarks: localFavorites,
+                         onSelect: { homePath.append($0) },
+                         onSelectLocal: { homePath.append($0) })
         }
         ForEach(libraryRows, id: \.view.Id) { row in
             PosterRow(title: row.view.Name, items: row.items, gridTitle: row.view.Name, libraryId: row.view.Id, onSelect: { homePath.append($0) })
@@ -449,6 +453,7 @@ struct HomeView: View {
         catch { resume = []; note("resume", error) }
         do { favorites = try await client.fetchFavorites() }
         catch { favorites = []; note("favorites", error) }
+        localFavorites = LocalMarks.favorites()
         do { latest = try await client.fetchLatest(types: "Movie,Series") }
         catch { latest = []; note("latest", error) }
         // 轮播备图与分类行并行（原来串行：分类行要等轮播把 TMDB
@@ -471,7 +476,7 @@ struct HomeView: View {
         await heroTask.value
         // 轮播出了图也算加载成功（随机接口比列表接口晚通时，旧判
         // 定会误报「加载失败」把红字挂在轮播上方，2026-12-01 实拍）
-        if resume.isEmpty && favorites.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
+        if resume.isEmpty && favorites.isEmpty && localFavorites.isEmpty && latest.isEmpty && libraryRows.isEmpty && heroSlides.isEmpty {
             errorText = "加载失败或媒体库为空"
             PLog.error(.ui, "home load failed: \(failures.isEmpty ? "all sources empty without error" : failures.joined(separator: "; "))")
         } else {
@@ -942,9 +947,6 @@ struct PosterRow: View {
     let items: [EmbyItem]
     let gridTitle: String
     let libraryId: String
-    // 非媒体库的行（如「我的收藏」）自带「查看全部」路由时用它，
-    // 缺省走媒体库路由
-    var gridRoute: HomeGridRoute? = nil
     // 点卡走点按手势 + 状态驱动导航（与 WideRow 同款）：NavigationLink
     // 在滚动容器里多次实测点不动（v2.42 起的老毛病），不再用链接
     var onSelect: ((EmbyItem) -> Void)? = nil
@@ -956,7 +958,7 @@ struct PosterRow: View {
                     .font(.title3).bold()
                     .foregroundStyle(Color(UIColor.label))
                 Spacer()
-                NavigationLink(value: gridRoute ?? HomeGridRoute.library(title: gridTitle, libraryId: libraryId)) {
+                NavigationLink(value: HomeGridRoute.library(title: gridTitle, libraryId: libraryId)) {
                     Text("查看全部")
                         .font(.subheadline)
                         .foregroundColor(Color(UIColor.label).opacity(0.75))
@@ -1122,6 +1124,114 @@ extension Notification.Name {
     /// A card long-press action changed an item's user data
     /// (played mark / resume position); lists reload on it.
     static let userDataDidChange = Notification.Name("userDataDidChange")
+}
+
+/// 本地收藏（无服务器资源）的海报卡：与 PosterCell 同尺寸，
+/// 图直接用收藏时存下的 TMDB 海报地址
+struct LocalPosterCell: View {
+    let mark: LocalWorkMark
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if let s = mark.poster, let url = URL(string: s) {
+                    CachedAsyncImage(url: url) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(UIColor.label).opacity(0.12)
+                    }
+                    .frame(width: 110, height: 165)
+                    .clipped()
+                } else {
+                    Color(UIColor.label).opacity(0.12)
+                        .frame(width: 110, height: 165)
+                        .overlay(Image(systemName: "film").foregroundColor(Color(UIColor.label).opacity(0.6)))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(mark.title)
+                .font(.subheadline)
+                .foregroundStyle(Color(UIColor.label))
+                .lineLimit(2)
+                .frame(width: 110, alignment: .leading)
+            if let y = mark.year {
+                Text(String(y)).font(.caption2).foregroundColor(Color(UIColor.label).opacity(0.65))
+            }
+        }
+    }
+}
+
+/// 首页「我的收藏」行：服务器收藏（海报卡）在前，本地收藏
+/// （TMDB 作品）在后，同一行横滑；「查看全部」进混合网格页
+struct FavoritesRow: View {
+    let serverItems: [EmbyItem]
+    let localMarks: [LocalWorkMark]
+    var onSelect: ((EmbyItem) -> Void)? = nil
+    var onSelectLocal: ((TMDBWork) -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("我的收藏")
+                    .font(.title3).bold()
+                    .foregroundStyle(Color(UIColor.label))
+                Spacer()
+                NavigationLink(value: HomeGridRoute.favorites(title: "我的收藏", items: serverItems, locals: localMarks)) {
+                    Text("查看全部")
+                        .font(.subheadline)
+                        .foregroundColor(Color(UIColor.label).opacity(0.75))
+                }
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(serverItems) { item in
+                        PosterCell(item: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelect?(item) }
+                    }
+                    ForEach(localMarks) { mark in
+                        LocalPosterCell(mark: mark)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSelectLocal?(mark.work) }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+/// 「我的收藏」查看全部页：服务器收藏与本地收藏混排的海报网格
+struct FavoritesGridView: View {
+    let title: String
+    let items: [EmbyItem]
+    let locals: [LocalWorkMark]
+    var onSelect: ((EmbyItem) -> Void)? = nil
+    var onSelectLocal: ((TMDBWork) -> Void)? = nil
+
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(items) { item in
+                    PosterCell(item: item)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onSelect?(item) }
+                }
+                ForEach(locals) { mark in
+                    LocalPosterCell(mark: mark)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onSelectLocal?(mark.work) }
+                }
+            }
+            .padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
 }
 
 extension View {
@@ -1303,6 +1413,9 @@ struct DetailView: View {
     @State private var mediaInfoLoading = false
     @State private var logoURL: URL?
     @State private var isFavorite = false
+    // 无资源（TMDB）模式下的本地收藏/标记已看（服务器模式不用）
+    @State private var localFavorite = false
+    @State private var localWatched = false
     @State private var localTrailers: [EmbyItem] = []
     @State private var webTrailer: TrailerWebTarget?
     @State private var tmdbTrailers: [(name: String, url: String)] = []
@@ -1797,9 +1910,12 @@ struct DetailView: View {
     }
 
     /// The resource check's negative arm (his wording, verbatim):
-    /// same capsule shape as the live play block, but inert, with
-    /// the favourite/played group greyed out. While the library
-    /// match is still resolving it shows a spinner instead.
+    /// same capsule shape as the live play block, but inert. The
+    /// favourite/played buttons stay live in this mode — they
+    /// write to the local marks store (his ask 2026-12-03: works
+    /// the server doesn't have must be favouritable/markable
+    /// too). While the library match is still resolving the play
+    /// capsule shows a spinner instead.
     private var tmdbPlayBlock: some View {
         HStack(spacing: 10) {
             Group {
@@ -1822,14 +1938,27 @@ struct DetailView: View {
             .glassEffect(.regular, in: Capsule())
             .contentShape(Capsule())
             HStack(spacing: 2) {
-                Image(systemName: "heart")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 38, height: 38)
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 38, height: 38)
+                Button {
+                    toggleLocalFavorite()
+                } label: {
+                    Image(systemName: localFavorite ? "heart.fill" : "heart")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(localFavorite ? .red : Color(UIColor.label))
+                        .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    toggleLocalWatched()
+                } label: {
+                    Image(systemName: localWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(localWatched ? .green : Color(UIColor.label))
+                        .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .foregroundColor(Color(UIColor.label).opacity(0.4))
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .glassEffect(.regular, in: Capsule())
@@ -1875,6 +2004,21 @@ struct DetailView: View {
                 isFavorite = !newValue
             }
         }
+    }
+
+    /// 无资源模式的收藏/标记：存本机（LocalMarks），收藏变化
+    /// 发普通帖让首页「我的收藏」行重拉
+    private func toggleLocalFavorite() {
+        guard let w = tmdbWork else { return }
+        localFavorite.toggle()
+        LocalMarks.set(w, favorite: localFavorite)
+        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
+    }
+
+    private func toggleLocalWatched() {
+        guard let w = tmdbWork else { return }
+        localWatched.toggle()
+        LocalMarks.set(w, watched: localWatched)
     }
 
     private func togglePlayed() {
@@ -2641,6 +2785,11 @@ struct DetailView: View {
         }
         isFavorite = current.UserData?.IsFavorite ?? false
         isPlayed = current.UserData?.Played ?? false
+        if let w = tmdbWork {
+            let m = LocalMarks.mark(for: w)
+            localFavorite = m?.favorite ?? false
+            localWatched = m?.watched ?? false
+        }
         // Everything below is independent, so it all fires at once
         // (his ask 2026-12-02: detail page loads slowly). The old
         // code awaited strictly in sequence — people, logo,
@@ -3863,7 +4012,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.94")
+                        Text("版本 2.95")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

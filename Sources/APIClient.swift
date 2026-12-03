@@ -763,7 +763,7 @@ final class EmbyClient: ObservableObject {
     // MARK: - Home rows
 
     func fetchResume(limit: Int = 20) async throws -> [EmbyItem] {
-        let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&Fields=Overview,MediaSources,Path&EnableUserData=true&Recursive=true"
+        let path = "/Users/\(userId)/Items/Resume?Limit=\(limit)&MediaTypes=Video&Fields=Overview,MediaSources,Path&EnableUserData=true&Recursive=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
@@ -1064,6 +1064,70 @@ struct TMDBWork: Identifiable, Hashable {
     var year: Int? {
         guard let date, date.count >= 4 else { return nil }
         return Int(date.prefix(4))
+    }
+}
+
+/// 服务器里没有的 TMDB 作品的本地收藏/标记（他 2026-12-03
+/// 20:26 要求）：没资源的作品走不了服务器的收藏/已看接口，
+/// 改存本机；收藏的作品进首页「我的收藏」行，点开仍是 TMDB
+/// 详情页（日后服务器有了资源会自动匹配成真详情页）。
+struct LocalWorkMark: Codable, Hashable, Identifiable {
+    var tmdbId: Int
+    var mediaType: String
+    var title: String
+    var poster: String?
+    var year: Int?
+    var favorite: Bool = false
+    var watched: Bool = false
+
+    var id: String { "\(mediaType)-\(tmdbId)" }
+
+    var work: TMDBWork {
+        TMDBWork(tmdbId: tmdbId, mediaType: mediaType, title: title,
+                 date: year.map { String($0) },
+                 posterURL: poster.flatMap { URL(string: $0) },
+                 character: nil, popularity: 0, overview: nil)
+    }
+}
+
+enum LocalMarks {
+    private static let key = "local_work_marks_v1"
+
+    static func all() -> [LocalWorkMark] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([LocalWorkMark].self, from: data)
+        else { return [] }
+        return list
+    }
+
+    private static func save(_ list: [LocalWorkMark]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func mark(for work: TMDBWork) -> LocalWorkMark? {
+        all().first { $0.tmdbId == work.tmdbId && $0.mediaType == work.mediaType }
+    }
+
+    static func favorites() -> [LocalWorkMark] { all().filter { $0.favorite } }
+
+    static func set(_ work: TMDBWork, favorite: Bool? = nil, watched: Bool? = nil) {
+        var list = all()
+        if let i = list.firstIndex(where: { $0.tmdbId == work.tmdbId && $0.mediaType == work.mediaType }) {
+            if let f = favorite { list[i].favorite = f }
+            if let w = watched { list[i].watched = w }
+            if !list[i].favorite && !list[i].watched { list.remove(at: i) }
+        } else {
+            var m = LocalWorkMark(tmdbId: work.tmdbId, mediaType: work.mediaType,
+                                   title: work.title,
+                                   poster: work.posterURL?.absoluteString,
+                                   year: work.year)
+            if let f = favorite { m.favorite = f }
+            if let w = watched { m.watched = w }
+            if m.favorite || m.watched { list.append(m) }
+        }
+        save(list)
     }
 }
 

@@ -327,6 +327,13 @@ struct PlayerScreen: View {
     @State private var boostHeld = false
     @State private var boostPrevRate: Float = 1.0
     @State private var lastBoostEndAt = Date.distantPast
+    // 手势意图判断（他 2026-12-03 20:18 要求「增加判断防止误
+    // 触发」）：touchMoved 由一个全程观察的零距离拖动手势维护，
+    // 本次触摸只要累计位移超过 10pt 就判定为滑动意图；boostArm
+    // 是预备代次，长按达标后先预备、延迟确认，期间出现滑动
+    // 意图就作废，确认时仍是静止按住才真正进加速
+    @State private var touchMoved = false
+    @State private var boostArm = 0
     @State private var audioTracks: [MPVPlayerTrack] = []
     @State private var subtitleTracks: [MPVPlayerTrack] = []
     @State private var subtitleInfos: [any MPVSubtitleInfo] = []
@@ -436,8 +443,33 @@ struct PlayerScreen: View {
                     onDouble: { loc in doubleTapSeek(location: loc) }
                 ))
                 .gesture(playerDragGesture)
-                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 14, pressing: { pressing in
-                    if pressing { beginBoost() } else { endBoost() }
+                // 意图观察者：只记位移、不消费手势。滑动意图一
+                // 出现就否决待确认的加速；加速中出现滑动则由
+                // playerDragGesture 的 onChanged 兜底退出
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in
+                            if abs(v.translation.width) > 10 || abs(v.translation.height) > 10 {
+                                touchMoved = true
+                            }
+                        }
+                        .onEnded { _ in touchMoved = false }
+                )
+                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 8, pressing: { pressing in
+                    if pressing {
+                        // 先预备、延迟 0.15 秒确认：确认时本次触摸
+                        // 已被判为滑动就不进加速（防慢起手滑动在
+                        // 原地停留骗过长按，他 2026-12-03 两次实报）
+                        boostArm += 1
+                        let arm = boostArm
+                        Task {
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                            if arm == boostArm, !touchMoved { beginBoost() }
+                        }
+                    } else {
+                        boostArm += 1
+                        endBoost()
+                    }
                 }, perform: {})
                 .ignoresSafeArea()
             SubtitleOverlay(model: coordinator.subtitleModel,
@@ -2124,6 +2156,11 @@ struct PlayerScreen: View {
     private var playerDragGesture: some Gesture {
         DragGesture(minimumDistance: 20)
             .onChanged { v in
+                // 手指一动就是滑动手势（调音量/亮度/进度），不是
+                // 长按：加速若已误触发立刻退出（他 2026-12-03
+                // 20:17 实报：上下滑调音量也会进 2 倍速——慢起手
+                // 的滑动在原地停留超过 0.35 秒被长按抢了先）
+                if boostHeld { endBoost() }
                 let w = max(UIScreen.main.bounds.width, 1)
                 let dx = v.translation.width
                 let dy = v.translation.height
