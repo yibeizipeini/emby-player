@@ -212,6 +212,10 @@ struct HomeView: View {
     // 顶到状态栏上、内容到齐后又整页跳一下（2026-11-30 他截图：
     // 冷启动第一次打开先压住时钟、下面大片空白，过一会儿才好）
     @State private var heroLoading = true
+    // 首页加载串行化：load() 重入时不并发（并发会互相取消，
+    // 子请求成片 cancelled、行数据被清空，见 load() 注释）
+    @State private var loadRunning = false
+    @State private var loadPending = false
     // 首页导航统一走路径式：同类型同时注册 for: 与 item: 两种目的地
     // 时 item: 那套在他机上点了没反应（v2.43 轮播与继续观看实测），
     // 改成往路径里 append，与海报行的值式链接共用一个目的地。
@@ -430,7 +434,28 @@ struct HomeView: View {
         }
     }
 
+    /// 加载串行化入口：已经在跑时只记一笔「待重跑」就返回，
+    /// 跑完顺手再跑一轮。原来通知一来就并发重跑，两轮互相把
+    /// 对方的子请求取消掉（日志里成片的 "xx cancelled"），被
+    /// 取消的那一路还会把行数据清空，首页就偶发缺行/不刷新
+    /// （2026-12-04 日志 4 次 partial failure 全是 cancelled）。
     private func load() async {
+        if loadRunning { loadPending = true; return }
+        loadRunning = true
+        defer { loadRunning = false }
+        repeat {
+            loadPending = false
+            await loadOnce()
+        } while loadPending && !Task.isCancelled
+    }
+
+    private func isLoadCancelled(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    private func loadOnce() async {
         heroLoading = true
         // 上次退出时没报上去的最后进度，在这里补报（他
         // 2026-12-03 20:44 定的欠账：上报失败重试＋下次打开
@@ -453,13 +478,15 @@ struct HomeView: View {
                 ? "\(what) http=\(ns.code)"
                 : "\(what) \(ns.localizedDescription)")
         }
+        // 被取消不算失败：保留上一轮的数据、不记 failure（取消
+        // 多半是页面切换/新一轮加载，数据由下一轮补齐）
         do { resume = try await client.fetchResume() }
-        catch { resume = []; note("resume", error) }
+        catch { if !isLoadCancelled(error) { resume = []; note("resume", error) } }
         do { favorites = try await client.fetchFavorites() }
-        catch { favorites = []; note("favorites", error) }
+        catch { if !isLoadCancelled(error) { favorites = []; note("favorites", error) } }
         localFavorites = LocalMarks.favorites()
         do { latest = try await client.fetchLatest(types: "Movie,Series") }
-        catch { latest = []; note("latest", error) }
+        catch { if !isLoadCancelled(error) { latest = []; note("latest", error) } }
         // 轮播备图与分类行并行（原来串行：分类行要等轮播把 TMDB
         // 查完才开始，冷启动下面大片空白很久）；备完图先撤占位
         let heroTask = Task { await prepareHero(); heroLoading = false }
@@ -468,15 +495,20 @@ struct HomeView: View {
         let nonVideo: Set<String> = ["music", "musicvideos", "photos", "playlists",
                                      "collections", "boxsets", "livetv", "books", "games"]
         var viewsList: [EmbyItem] = []
+        var viewsCancelled = false
         do { viewsList = try await client.fetchViews() }
-        catch { viewsList = []; note("views", error) }
+        catch {
+            if isLoadCancelled(error) { viewsCancelled = true }
+            else { viewsList = []; note("views", error) }
+        }
         var rows: [(view: EmbyItem, items: [EmbyItem])] = []
         for v in viewsList {
             if let ct = v.CollectionType, nonVideo.contains(ct) { continue }
             let items = (try? await client.fetchLatestInLibrary(parentId: v.Id)) ?? []
             if !items.isEmpty { rows.append((v, items)) }
         }
-        libraryRows = rows
+        // 分类行取数被取消时保留旧行，别把整页资源库行抹掉
+        if !viewsCancelled { libraryRows = rows }
         await heroTask.value
         // 轮播出了图也算加载成功（随机接口比列表接口晚通时，旧判
         // 定会误报「加载失败」把红字挂在轮播上方，2026-12-01 实拍）
@@ -1420,10 +1452,18 @@ private struct ItemUserDataMenu: ViewModifier {
                         do {
                             try await client.clearResume(itemId: item.Id)
                             ToastCenter.shared.show("已移出继续观看")
+                            // 成功后别再发无参通知：首页收到无参
+                            // 通知会整页重拉，而这台服务器的继续
+                            // 观看列表慢半拍（2026-12-04 日志实锤：
+                            // hide 完当场查仍 stillListed=true），
+                            // 重拉会把刚移出的卡又拉回来。补一发
+                            // 带参的，首页只做本地移除、不对账。
+                            NotificationCenter.default.post(name: .userDataDidChange, object: nil,
+                                userInfo: ["itemId": item.Id, "action": "clearResume"])
                         } catch {
                             ToastCenter.shared.show("移出失败", ok: false)
+                            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                         }
-                        NotificationCenter.default.post(name: .userDataDidChange, object: nil)
                     }
                 } label: {
                     Label("移出继续观看", systemImage: "clock.badge.xmark")
@@ -4310,7 +4350,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.102")
+                        Text("版本 2.103")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

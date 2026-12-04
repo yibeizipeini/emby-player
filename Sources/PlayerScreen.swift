@@ -232,6 +232,47 @@ enum ZipStore {
     }
 }
 
+/// 片头片尾数据的本地缓存（UserDefaults）：键＝条目 Id＋时长
+/// （换个剪辑版本时长就变、自动失效）。有数据的存一周，社区
+/// 库未命中的存一天。
+private enum SkipSegmentsCache {
+    struct Entry: Codable {
+        var introStart: Double?
+        var introEnd: Double?
+        var creditsStart: Double?
+        var fetchedAt: Double
+    }
+
+    private static let key = "skip_segments_cache_v1"
+
+    static func get(_ id: String) -> (intro: (start: Double, end: Double)?, credits: Double?)? {
+        guard let e = all()[id] else { return nil }
+        let hasData = (e.introEnd ?? 0) > 0 || e.creditsStart != nil
+        let ttl: Double = hasData ? 7 * 24 * 3600 : 24 * 3600
+        guard Date().timeIntervalSince1970 - e.fetchedAt < ttl else { return nil }
+        var intro: (start: Double, end: Double)?
+        if let s = e.introStart, let en = e.introEnd, en > 0 { intro = (s, en) }
+        return (intro, e.creditsStart)
+    }
+
+    static func set(_ id: String, intro: (start: Double, end: Double)?, credits: Double?) {
+        var dict = all()
+        dict[id] = Entry(introStart: intro?.start, introEnd: intro?.end,
+                         creditsStart: credits,
+                         fetchedAt: Date().timeIntervalSince1970)
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    private static func all() -> [String: Entry] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let dict = try? JSONDecoder().decode([String: Entry].self, from: data)
+        else { return [:] }
+        return dict
+    }
+}
+
 struct PlayerScreen: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
@@ -343,6 +384,12 @@ struct PlayerScreen: View {
     // 意图就作废，确认时仍是静止按住才真正进加速
     @State private var touchMoved = false
     @State private var boostArm = 0
+    // 本场播放里用户有没有手动拖动过进度（起播点校正的守卫：
+    // 拖过就不许校正，免得把用户自己选的位置抢走）
+    @State private var userSeeked = false
+    // 上次轨道刷新的内容签名，只用来给日志去重（同一布局反复
+    // 刷只记一行）
+    @State private var lastTrackSignature = ""
     @State private var audioTracks: [MPVPlayerTrack] = []
     @State private var subtitleTracks: [MPVPlayerTrack] = []
     @State private var subtitleInfos: [any MPVSubtitleInfo] = []
@@ -2294,6 +2341,7 @@ struct PlayerScreen: View {
     /// Programmatic seeks (the skip itself, restart) keep using
     /// seek(to:) and never touch these flags.
     private func userSeek(to time: Double) {
+        userSeeked = true
         if let intro = skipIntroRange {
             if time >= intro.start {
                 didSkipIntro = true
@@ -2386,7 +2434,13 @@ struct PlayerScreen: View {
         subtitleTracks = player.tracks(mediaType: .subtitle)
         subtitleInfos = coordinator.subtitleModel.subtitleInfos
         selectedSubID = coordinator.subtitleModel.selectedSubtitleInfo?.subtitleID
-        PLog.add(.tracks, "tracks refreshed audio=\(audioTracks.count) subtitleTracks=\(subtitleTracks.count) subtitleInfos=\(subtitleInfos.count) label=\(resolutionLabel) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+        // 同一布局反复刷只记一行：原来每次开播同样的 37 条字幕
+        // 列表要刷 3 遍进日志，纯噪音（2026-12-04 日志里 44 行）
+        let signature = "\(audioTracks.count)|\(subtitleTracks.count)|\(subtitleInfos.count)|\(resolutionLabel)|\(subtitleInfos.map { $0.name }.joined(separator: ","))"
+        if signature != lastTrackSignature {
+            lastTrackSignature = signature
+            PLog.add(.tracks, "tracks refreshed audio=\(audioTracks.count) subtitleTracks=\(subtitleTracks.count) subtitleInfos=\(subtitleInfos.count) label=\(resolutionLabel) [\(subtitleInfos.map { $0.name }.joined(separator: ","))]")
+        }
     }
 
     /// Dynamic range for the status pill. mpv's own measurement
@@ -2524,6 +2578,8 @@ struct PlayerScreen: View {
         let box = progress.box
         box.startSeconds = Double(currentItem.resumeTicks) / 10_000_000
         box.sawPosition = false
+        userSeeked = false
+        lastTrackSignature = ""
         coordinator.onPlay = { current, total, buffered in
             if current > 0 { box.sawPosition = true }
             box.seconds = current
@@ -2604,6 +2660,26 @@ struct PlayerScreen: View {
             client.reportPlaying(itemId: startedItemId, sessionId: sid)
         }
         loadSkipSegments(for: currentItem)
+        // 起播点校正：手里这份条目数据可能是旧的（快速重进同一
+        // 集时，上一场退出报的位置还没回到本地数据里——
+        // 2026-12-04 15:14 日志实锤：第二场停在 815.9，第三场
+        // 却按第一场的书签从约 780 起播，关掉时又把服务器书
+        // 签拖回 789.5）。向服务器现查一次：服务器位置明显更
+        // 靠前、用户还没手动拖过、且本场还没看出去多远，就程
+        // 序化跳过去，并把 box 的起始点同步成校正值（v2.102
+        // 的零位兜底按它走）。
+        Task {
+            guard let fresh = try? await client.fetchItemDetail(id: startedItemId) else { return }
+            let serverSeconds = Double(fresh.resumeTicks) / 10_000_000
+            guard currentItem.Id == startedItemId, !userSeeked else { return }
+            let localStart = box.startSeconds
+            let nowSeconds = box.seconds > 0 ? box.seconds : localStart
+            guard serverSeconds > localStart + 2, serverSeconds > nowSeconds + 5,
+                  nowSeconds <= localStart + 20 else { return }
+            box.startSeconds = serverSeconds
+            PLog.add(.player, "resume start corrected \(Int(localStart))->\(Int(serverSeconds)) (stale local data)")
+            seek(to: serverSeconds)
+        }
     }
 
     /// Show the top-right glass toast for ~2.5 seconds; a second
@@ -2634,6 +2710,18 @@ struct PlayerScreen: View {
         upNextChecked = false
         guard skipSegmentsEnabled, item.type == "Episode" || item.type == "Movie" else { return }
         Task {
+            // 本地缓存：同一集的片头片尾数据基本不变，缓存一周，
+            // 免得每次打开都现查社区库（2026-12-04 15:13 实测现
+            // 查花了 2 秒，跳过提示可能赶不上片头窗口）。社区库
+            // 没有的（未命中）也缓存，1 天后再重试。
+            let cacheKey = "\(item.Id)|\(item.RunTimeTicks ?? 0)"
+            if let hit = SkipSegmentsCache.get(cacheKey) {
+                guard currentItem.Id == item.Id else { return }
+                if let intro = hit.intro { skipIntroRange = intro }
+                skipCreditsStart = hit.credits
+                PLog.add(.player, "segments src=cache intro=\(hit.intro.map { "\($0.start)-\($0.end)" } ?? "none") credits=\(hit.credits.map { "\($0)" } ?? "none")")
+                return
+            }
             guard let tmdbId = await TMDBClient.shared.tmdbId(for: item) else { return }
             let durationMs = item.RunTimeTicks.map { Int($0 / 10_000) }
             let season = item.type == "Episode" ? item.ParentIndexNumber : nil
@@ -2660,6 +2748,7 @@ struct PlayerScreen: View {
                     if !source.contains("skipdb") { source += "+skipdb" }
                 }
             }
+            SkipSegmentsCache.set(cacheKey, intro: intro, credits: credits)
             guard currentItem.Id == item.Id else { return }
             if let intro { skipIntroRange = intro }
             skipCreditsStart = credits
