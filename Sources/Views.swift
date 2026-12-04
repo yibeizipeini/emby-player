@@ -4229,6 +4229,13 @@ struct SettingsView: View {
     @State private var tmdbKeyDraft = ""
     @State private var tmdbTesting = false
     @State private var tmdbDraftsReady = false
+    // 光鸭云盘本地解析（磊哥 2026-12-04 拍板，方案 B：App 内
+    // 短信登录、独立令牌，跟服务器 OpenList 那套互不干扰）。
+    @State private var gyPhone = ""
+    @State private var gyCode = ""
+    @State private var gyLoggedIn = false
+    @State private var gyBusy = false
+    @State private var gyCodeSent = false
 
     var body: some View {
         ZStack {
@@ -4321,6 +4328,75 @@ struct SettingsView: View {
                     }
                     .glassCard(cornerRadius: 16)
 
+                    sectionHeader("光鸭云盘")
+                    VStack(spacing: 0) {
+                        if gyLoggedIn {
+                            HStack(spacing: 12) {
+                                settingsIcon("cloud.fill", .blue)
+                                Text("已登录")
+                                    .foregroundStyle(Color(UIColor.label))
+                                Spacer()
+                                Text(gyPhone)
+                                    .foregroundStyle(Color(UIColor.label).opacity(0.5))
+                            }
+                            .padding(14)
+                            Divider().padding(.leading, 56)
+                            Button {
+                                Task {
+                                    await GuangyaService.shared.logout()
+                                    gyLoggedIn = false
+                                    gyCodeSent = false
+                                    gyCode = ""
+                                    showToast("已退出")
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    settingsIcon("rectangle.portrait.and.arrow.right", .red)
+                                    Text("退出登录")
+                                        .foregroundStyle(Color(UIColor.label))
+                                    Spacer()
+                                }
+                                .padding(14)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            HStack(spacing: 12) {
+                                settingsIcon("phone.fill", .green)
+                                TextField("手机号", text: $gyPhone)
+                                    .keyboardType(.phonePad)
+                                    .autocorrectionDisabled()
+                                    .foregroundStyle(Color(UIColor.label))
+                            }
+                            .padding(14)
+                            Divider().padding(.leading, 56)
+                            HStack(spacing: 12) {
+                                settingsIcon("message.fill", .orange)
+                                TextField("验证码", text: $gyCode)
+                                    .keyboardType(.numberPad)
+                                    .autocorrectionDisabled()
+                                    .foregroundStyle(Color(UIColor.label))
+                                Button(gyCodeSent ? "重新获取" : "获取验证码") {
+                                    sendGuangyaCode()
+                                }
+                                .disabled(gyBusy || gyPhone.count < 11)
+                            }
+                            .padding(14)
+                            Divider().padding(.leading, 56)
+                            Button {
+                                signInGuangya()
+                            } label: {
+                                Text("登录")
+                                    .frame(maxWidth: .infinity)
+                                    .foregroundStyle(Color(UIColor.label))
+                                    .padding(14)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(gyBusy || gyCode.isEmpty)
+                        }
+                    }
+                    .glassCard(cornerRadius: 16)
+
                     sectionHeader("日志")
                     VStack(spacing: 0) {
                         if let url = logFileURL {
@@ -4386,7 +4462,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.115")
+                        Text("版本 2.116")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
@@ -4425,7 +4501,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
-        .onAppear { refreshLogFile(); refreshCacheSize(); initTMDBDrafts() }
+        .onAppear { refreshLogFile(); refreshCacheSize(); initTMDBDrafts(); initGuangya() }
     }
 
     private func initTMDBDrafts() {
@@ -4438,6 +4514,41 @@ struct SettingsView: View {
         }
         tmdbBaseDraft = tmdbApiBase.isEmpty ? "https://api.themoviedb.org" : tmdbApiBase
         tmdbKeyDraft = tmdbApiKey
+    }
+
+    private func initGuangya() {
+        gyLoggedIn = GuangyaStore.isLoggedIn
+        if gyPhone.isEmpty { gyPhone = GuangyaStore.phone }
+    }
+
+    private func sendGuangyaCode() {
+        gyBusy = true
+        Task {
+            do {
+                try await GuangyaService.shared.sendSMSCode(phone: gyPhone)
+                gyCodeSent = true
+                showToast("验证码已发送")
+            } catch {
+                showToast(error.localizedDescription, ok: false)
+            }
+            gyBusy = false
+        }
+    }
+
+    private func signInGuangya() {
+        gyBusy = true
+        Task {
+            do {
+                try await GuangyaService.shared.signIn(phone: gyPhone, code: gyCode)
+                gyLoggedIn = true
+                gyCode = ""
+                gyCodeSent = false
+                showToast("已登录")
+            } catch {
+                showToast(error.localizedDescription, ok: false)
+            }
+            gyBusy = false
+        }
     }
 
     private func testAndSaveTMDB() {

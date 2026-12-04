@@ -331,6 +331,12 @@ struct PlayerScreen: View {
     /// 退回源 /d/ 链重试（并清掉那条缓存），源链再失败才走
     /// 上面的转发回退。同样按条目 id 记，换集自动干净。
     @State private var resolvedFallbackItemId: String?
+    /// 光鸭本地解析的回退与定案标记（按条目 id 记）：本地要来
+    /// 的地址在出画前失败就作废退回现有链路；解析必须在出画
+    /// 前定案才置 localURLItemId，置位后本集地址恒定不翻链，
+    /// 出画后才解析完的只入缓存供下次用。
+    @State private var localFallbackItemId: String?
+    @State private var localURLItemId: String?
     @State private var readyItemId: String?
     @State private var currentTime: Double = 0
     @State private var totalTime: Double = 0
@@ -473,6 +479,13 @@ struct PlayerScreen: View {
         if relayFallbackItemId == currentItem.Id {
             return client.relayStreamURL(currentItem)
         }
+        // 光鸭本地解析：手机自己向光鸭要来的地址（节点按手机
+        // IP 分），出画前定案的才用，优先级高于预解析直达。
+        if localFallbackItemId != currentItem.Id,
+           localURLItemId == currentItem.Id,
+           let local = GuangyaResolver.cachedURL(forDirectURL: client.remoteDirectURL(currentItem)) {
+            return local
+        }
         // 预解析直达：详情页预热时存下的最终 CDN 地址，新鲜就
         // 直接用，省一次 302 跳转；已回退过的条目不再用。
         if resolvedFallbackItemId != currentItem.Id,
@@ -510,13 +523,21 @@ struct PlayerScreen: View {
                         reloadTracksSoon()
                     }
                     if state == .error, readyItemId != currentItem.Id {
-                        // 先判断这次失败用的是不是预解析地址，是就
-                        // 先退回源链；源链（或本来就没预解析）失败
-                        // 才走转发回退。usedResolved 必须在改任何
-                        // 状态之前算好，不然同一次回调里会连跳两级。
+                        // 先判断这次失败用的是哪一级地址：光鸭本地
+                        // 地址先退回现有链路，预解析地址退回源链，
+                        // 源链再失败才走转发回退。usedLocal /
+                        // usedResolved 必须在改任何状态之前算好，
+                        // 不然同一次回调里会连跳两级。
+                        let usedLocal = localFallbackItemId != currentItem.Id
+                            && localURLItemId == currentItem.Id
+                            && GuangyaResolver.cachedURL(forDirectURL: client.remoteDirectURL(currentItem)) != nil
                         let usedResolved = resolvedFallbackItemId != currentItem.Id
                             && client.resolvedDirectURL(currentItem) != nil
-                        if usedResolved {
+                        if usedLocal {
+                            PLog.error(.player, "guangya local link failed before first frame, dropping to existing chain for \(currentItem.Id)")
+                            GuangyaResolver.invalidate(directURL: client.remoteDirectURL(currentItem))
+                            localFallbackItemId = currentItem.Id
+                        } else if usedResolved {
                             PLog.error(.player, "resolved link failed before first frame, dropping to source link for \(currentItem.Id)")
                             client.invalidateResolvedURL(currentItem)
                             resolvedFallbackItemId = currentItem.Id
@@ -818,6 +839,20 @@ struct PlayerScreen: View {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled { break }
                 reportProgress()
+            }
+        }
+        .task(id: currentItem.Id) {
+            // 光鸭本地解析（磊哥 2026-12-04 拍板，方案 B 独立
+            // 令牌）：解析在出画前定案才换链；出画后才回来的
+            // 只入缓存，下次进这集或下一集直接命中。
+            let direct = client.remoteDirectURL(currentItem)
+            if let resolved = await GuangyaResolver.resolve(directURL: direct) {
+                if readyItemId != currentItem.Id {
+                    localURLItemId = currentItem.Id
+                    PLog.add(.player, "play route upgraded guangya-local host=\(resolved.host ?? "?") item=\(currentItem.Id)")
+                } else {
+                    PLog.add(.player, "guangya resolved after first frame, keeping current route item=\(currentItem.Id)")
+                }
             }
         }
         .onDisappear {
@@ -2176,6 +2211,9 @@ struct PlayerScreen: View {
         // buffered opening instead of a cold start.
         if let next = upNextItem {
             coordinator.playerLayer?.prefetchNext(url: client.directStreamURL(next))
+            // 顺带把下一集的光鸭地址在手机本地先要好，切集时
+            // 缓存直接命中，不用再等解析。
+            Task { _ = await GuangyaResolver.resolve(directURL: client.remoteDirectURL(next)) }
             PLog.add(.episodes, "prefetch next \(next.Id)")
             showSkipToast("下一集已预加载")
         }
@@ -2719,7 +2757,11 @@ struct PlayerScreen: View {
         // explain, so a slow or failed start already has its
         // route on record).
         let route: String
-        if relayFallbackItemId == currentItem.Id {
+        if localFallbackItemId != currentItem.Id,
+           localURLItemId == currentItem.Id,
+           GuangyaResolver.cachedURL(forDirectURL: client.remoteDirectURL(currentItem)) != nil {
+            route = "guangya-local"
+        } else if relayFallbackItemId == currentItem.Id {
             route = "relay-fallback"
         } else if resolvedFallbackItemId != currentItem.Id,
                   client.resolvedDirectURL(currentItem) != nil {
