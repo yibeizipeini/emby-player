@@ -279,7 +279,9 @@ struct HomeView: View {
             }
 
             .toolbar(.hidden, for: .navigationBar)
-            .fullScreenCover(item: $homePlayItem) { p in
+            .fullScreenCover(item: $homePlayItem, onDismiss: {
+                Task { await refreshResume() }
+            }) { p in
                 PlayerScreen(item: p)
             }
             .onAppear { restartHeroAutoplay() }
@@ -439,6 +441,16 @@ struct HomeView: View {
     /// 对方的子请求取消掉（日志里成片的 "xx cancelled"），被
     /// 取消的那一路还会把行数据清空，首页就偶发缺行/不刷新
     /// （2026-12-04 日志 4 次 partial failure 全是 cancelled）。
+    /// Light refresh of just the Continue Watching row after
+    /// the home player cover dismisses (he reported 2026-12-04
+    /// 23:05: home progress stayed stale until he switched
+    /// pages — the home cover had no onDismiss, and load()
+    /// only runs in .task; DetailView has had the equivalent
+    /// refreshAfterPlayback all along).
+    private func refreshResume() async {
+        if let r = try? await client.fetchResume() { resume = r }
+    }
+
     private func load() async {
         if loadRunning { loadPending = true; return }
         loadRunning = true
@@ -482,6 +494,7 @@ struct HomeView: View {
         // 多半是页面切换/新一轮加载，数据由下一轮补齐）
         do { resume = try await client.fetchResume() }
         catch { if !isLoadCancelled(error) { resume = []; note("resume", error) } }
+        // (refreshResume for post-playback updates lives below load())
         do { favorites = try await client.fetchFavorites() }
         catch { if !isLoadCancelled(error) { favorites = []; note("favorites", error) } }
         localFavorites = LocalMarks.favorites()
@@ -4373,7 +4386,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.113")
+                        Text("版本 2.114")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

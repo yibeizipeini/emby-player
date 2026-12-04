@@ -1407,7 +1407,27 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             if let first = speedRing.first, let last = speedRing.last, speedRing.count >= 2 {
                 let span = last.at.timeIntervalSince(first.at)
                 if span >= 1.5 {
-                    currentBytesPerSecond = Int64(Double(last.pos - first.pos) / span)
+                    // Exponentially weighted rate (his pick
+                    // 2026-12-04 23:11): the plain 10 s average
+                    // lagged several seconds behind surges and
+                    // drops. Each 1 s interval is weighted by
+                    // recency — newest 1.0, each older ×0.7 —
+                    // so the pill follows within ~2 s while the
+                    // long tail still damps the jitter.
+                    var wBytes = 0.0
+                    var wTime = 0.0
+                    var w = 1.0
+                    for i in stride(from: speedRing.count - 1, through: 1, by: -1) {
+                        let dt = speedRing[i].at.timeIntervalSince(speedRing[i - 1].at)
+                        if dt > 0 {
+                            wBytes += w * Double(speedRing[i].pos - speedRing[i - 1].pos)
+                            wTime += w * dt
+                        }
+                        w *= 0.7
+                    }
+                    if wTime > 0 {
+                        currentBytesPerSecond = Int64(wBytes / wTime)
+                    }
                 }
             }
         }
