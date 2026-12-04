@@ -444,6 +444,7 @@ struct PlayerScreen: View {
     @State private var now = Date()
     @State private var batteryLevel: Float = -1
     @State private var netSpeedBps: Int64?
+    @State private var lastUISpeedLogAt = Date.distantPast
 
     init(item: EmbyItem) {
         self.item = item
@@ -2678,6 +2679,18 @@ struct PlayerScreen: View {
         // counter advanced (2026-12-04 logs), so it is gone.
         if let info = coordinator.playerLayer?.player.dynamicInfo {
             netSpeedBps = info.bytesPerSecond
+        }
+        // UI-side audit of the last hop (2026-12-04 22:39: the
+        // layer's own log shows rate=42MB/s in the very sessions
+        // where the pill still showed 0, so one hop between the
+        // layer and this text is lying; log what this view
+        // actually receives, every 5 s, until it is found).
+        let nowT = Date()
+        if nowT.timeIntervalSince(lastUISpeedLogAt) >= 5 {
+            lastUISpeedLogAt = nowT
+            let layerOK = coordinator.playerLayer != nil
+            let infoText = coordinator.playerLayer?.player.dynamicInfo.map { "rate=\($0.bytesPerSecond)" } ?? "nil"
+            PLog.add(.ui, "uiSpeed layer=\(layerOK) info=\(infoText) net=\(netSpeedBps ?? -1)")
         }
     }
 
