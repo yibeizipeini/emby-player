@@ -563,7 +563,11 @@ public final class MPVPlayerViewController: UIViewController {
         #else
         checkError(mpv_request_log_messages(mpv, "no"))
         #endif
-        checkError(mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &metalLayer))
+        // mpv reads an int64 holding the layer's address. Put the
+        // address in a real Int64 var instead of forming a raw
+        // pointer to the layer variable itself (Swift 6 warning).
+        var wid = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
+        checkError(mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &wid))
         checkError(mpv_set_option_string(mpv, "vo", "gpu-next"))
         checkError(mpv_set_option_string(mpv, "gpu-api", "vulkan"))
         checkError(mpv_set_option_string(mpv, "gpu-context", "moltenvk"))

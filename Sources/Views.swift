@@ -3070,12 +3070,16 @@ struct DetailView: View {
         // trips. Now the episodes are awaited first and land after
         // one server round trip; the TMDB extras fill in as they
         // arrive.
-        async let peopleF = TMDBClient.shared.fetchPeople(for: base)
-        async let logoF = resolveLogo(for: base)
-        async let localTrailersF = client.fetchLocalTrailers(itemId: base.Id)
-        async let tmdbTrailersF = TMDBClient.shared.fetchTrailers(for: base)
-        async let stillsF = TMDBClient.shared.fetchStills(for: base)
-        async let episodesF = fetchEpisodesIfSeries(base)
+        // Immutable snapshot for the concurrent fetches below:
+        // capturing the var `base` in concurrently-executing code
+        // warns under Swift 6; base never changes past this point.
+        let resolvedBase = base
+        async let peopleF = TMDBClient.shared.fetchPeople(for: resolvedBase)
+        async let logoF = resolveLogo(for: resolvedBase)
+        async let localTrailersF = client.fetchLocalTrailers(itemId: resolvedBase.Id)
+        async let tmdbTrailersF = TMDBClient.shared.fetchTrailers(for: resolvedBase)
+        async let stillsF = TMDBClient.shared.fetchStills(for: resolvedBase)
+        async let episodesF = fetchEpisodesIfSeries(resolvedBase)
         episodes = await episodesF
         if base.type == "Series", selectedSeason == nil {
             // 进页默认停在「要播放的那一集」所在的季（同
@@ -4350,7 +4354,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.106")
+                        Text("版本 2.107")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

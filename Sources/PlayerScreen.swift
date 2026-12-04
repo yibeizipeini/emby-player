@@ -2489,7 +2489,6 @@ struct PlayerScreen: View {
         case .paused: return "paused"
         case .playedToTheEnd: return "playedToTheEnd"
         case .error: return "error"
-        default: return "\(s)"
         }
     }
 
