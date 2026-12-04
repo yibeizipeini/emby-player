@@ -1288,8 +1288,11 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         func haystack(_ track: MPVPlayerTrack) -> String {
             ((track.languageCode ?? "") + " " + track.name).lowercased()
         }
-        let simplified = ["简体", "簡體", "简中", "簡中", "chs", "zh-hans", "hans"]
-        let traditional = ["繁体", "繁體", "繁中", "繁中", "cht", "zh-hant", "hant"]
+        // 英文标题 Simplified/Traditional 也要认（磊哥 2026-12-04
+        // 实锤：有片的字幕轨就叫这英文名，关键词表里原来没有，
+        // 自动选没命中、落回 mpv 默认选了繁体）
+        let simplified = ["简体", "簡體", "简中", "簡中", "chs", "zh-hans", "hans", "simplified"]
+        let traditional = ["繁体", "繁體", "繁中", "繁中", "cht", "zh-hant", "hant", "traditional"]
         let pick = subs.first { track in simplified.contains { haystack(track).contains($0) } }
             ?? subs.first { track in traditional.contains { haystack(track).contains($0) } }
         if let pick, !pick.isEnabled {

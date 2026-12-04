@@ -291,6 +291,10 @@ struct PlayerScreen: View {
     /// retry that one item through the Emby relay URL. Keyed by
     /// item id so episode switches start clean on direct again.
     @State private var relayFallbackItemId: String?
+    /// 预解析回退标记：缓存的最终 CDN 地址在出画前失败时，先
+    /// 退回源 /d/ 链重试（并清掉那条缓存），源链再失败才走
+    /// 上面的转发回退。同样按条目 id 记，换集自动干净。
+    @State private var resolvedFallbackItemId: String?
     @State private var readyItemId: String?
     @State private var currentTime: Double = 0
     @State private var totalTime: Double = 0
@@ -435,6 +439,12 @@ struct PlayerScreen: View {
         if relayFallbackItemId == currentItem.Id {
             return client.relayStreamURL(currentItem)
         }
+        // 预解析直达：详情页预热时存下的最终 CDN 地址，新鲜就
+        // 直接用，省一次 302 跳转；已回退过的条目不再用。
+        if resolvedFallbackItemId != currentItem.Id,
+           let resolved = client.resolvedDirectURL(currentItem) {
+            return resolved
+        }
         return client.directStreamURL(currentItem)
     }
 
@@ -465,12 +475,22 @@ struct PlayerScreen: View {
                         reloadTracks()
                         reloadTracksSoon()
                     }
-                    if state == .error,
-                       readyItemId != currentItem.Id,
-                       relayFallbackItemId != currentItem.Id,
-                       client.remoteDirectURL(currentItem) != nil {
-                        PLog.error(.player, "direct link failed before first frame, falling back to relay for \(currentItem.Id)")
-                        relayFallbackItemId = currentItem.Id
+                    if state == .error, readyItemId != currentItem.Id {
+                        // 先判断这次失败用的是不是预解析地址，是就
+                        // 先退回源链；源链（或本来就没预解析）失败
+                        // 才走转发回退。usedResolved 必须在改任何
+                        // 状态之前算好，不然同一次回调里会连跳两级。
+                        let usedResolved = resolvedFallbackItemId != currentItem.Id
+                            && client.resolvedDirectURL(currentItem) != nil
+                        if usedResolved {
+                            PLog.error(.player, "resolved link failed before first frame, dropping to source link for \(currentItem.Id)")
+                            client.invalidateResolvedURL(currentItem)
+                            resolvedFallbackItemId = currentItem.Id
+                        } else if relayFallbackItemId != currentItem.Id,
+                                  client.remoteDirectURL(currentItem) != nil {
+                            PLog.error(.player, "direct link failed before first frame, falling back to relay for \(currentItem.Id)")
+                            relayFallbackItemId = currentItem.Id
+                        }
                     }
                     if state == .playedToTheEnd {
                         autoPlayNext()
@@ -1260,8 +1280,8 @@ struct PlayerScreen: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 26)
                             }
-                            ForEach(subtitleInfos, id: \.subtitleID) { info in
-                                subtitleRow(title: subtitleDisplayName(info), icon: nil, selected: selectedSubID == info.subtitleID) {
+                            ForEach(sortedSubtitleInfos, id: \.subtitleID) { info in
+                                subtitleRow(title: trackDisplayName(info), icon: nil, selected: selectedSubID == info.subtitleID) {
                                     selectSubtitle(info)
                                     closeSubtitles()
                                 }
@@ -1331,7 +1351,7 @@ struct PlayerScreen: View {
                                 .padding(.vertical, 18)
                             }
                             ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
-                                subtitleRow(title: track.name, icon: nil, badge: track.detail.isEmpty ? nil : track.detail, selected: track.isEnabled) {
+                                subtitleRow(title: trackDisplayName(track), icon: nil, badge: track.detail.isEmpty ? nil : track.detail, selected: track.isEnabled) {
                                     coordinator.playerLayer?.player.select(track: track)
                                     closeAudio()
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1670,11 +1690,29 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
     }
 
-    /// 字幕面板的显示名一律简体中文（磊哥 2026-12-04：有些片
-    /// 的字幕轨标题是文件里嵌的英文名，如 Traditional/Arabic，
+    /// 字幕面板排序：中文字幕靠前（磊哥 2026-12-04）——简体第一、
+    /// 繁体第二、其它中文（粤语/国语等）第三，其余语言按文件
+    /// 原顺序排在后面。只排面板显示顺序，轨道与自动选的逻辑
+    /// 都不动。同级之间保持原顺序（带下标 tie-break 的稳定排序）。
+    private var sortedSubtitleInfos: [any MPVSubtitleInfo] {
+        func rank(_ info: any MPVSubtitleInfo) -> Int {
+            let hay = (((info as? MPVPlayerTrack)?.languageCode ?? "") + " " + info.name).lowercased()
+            func has(_ keys: [String]) -> Bool { keys.contains { hay.contains($0) } }
+            if has(["简体", "簡體", "简中", "簡中", "chs", "zh-hans", "hans", "simplified"]) { return 0 }
+            if has(["繁体", "繁體", "繁中", "繁中", "cht", "zh-hant", "hant", "traditional"]) { return 1 }
+            if has(["中文", "chinese", "chi", "zho", "粤", "粵", "cantonese", "国语", "國語", "mandarin"]) { return 2 }
+            return 3
+        }
+        return subtitleInfos.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .map { $0.element }
+    }
+
+    /// 字幕/音轨面板的显示名一律简体中文（磊哥 2026-12-04：有些
+    /// 片的轨道标题是文件里嵌的英文名，如 Traditional/Arabic，
     /// 他看不懂）。只改面板显示，轨道本身的名字不动（自动选
     /// 字幕、日志都还按原名走）。认不出的原样显示。
-    private func subtitleDisplayName(_ info: any MPVSubtitleInfo) -> String {
+    private func trackDisplayName(_ info: any MPVSubtitleInfo) -> String {
         let raw = info.name
         // 本来就是中文的（含简繁字形）直接用
         if raw.range(of: "[\\u{4e00}-\\u{9fff}]", options: .regularExpression) != nil {
@@ -1709,6 +1747,7 @@ struct PlayerScreen: View {
         guard var name = base else { return raw }
         if lower.contains("sdh") { name += " SDH" }
         if lower.contains("forced") { name += "（强制）" }
+        if lower.contains("commentary") { name += "（评论）" }
         return name
     }
 

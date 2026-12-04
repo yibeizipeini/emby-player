@@ -204,6 +204,36 @@ struct SavedServer: Codable, Identifiable, Equatable {
 }
 
 @MainActor
+/// 预解析缓存（磊哥 2026-12-04 选的起播小优化）：详情页预热时
+/// 把 /d/ 链 302 跳转后的最终 CDN 地址存下来，点播时直接给
+/// 播放器，省一次跳转往返。按源链做键，10 分钟过期（签名链
+/// 活不久）；缓存的地址失效时播放器有两级回退（源链→转发），
+/// 不会因为用了缓存就播不了。
+enum ResolvedStreamCache {
+    private static let lock = NSLock()
+    private static var entries: [String: (url: URL, at: Date)] = [:]
+
+    static func store(source: URL, final: URL) {
+        lock.lock(); defer { lock.unlock() }
+        entries[source.absoluteString] = (final, Date())
+    }
+
+    static func fetch(source: URL) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = entries[source.absoluteString] else { return nil }
+        if Date().timeIntervalSince(e.at) > 600 {
+            entries[source.absoluteString] = nil
+            return nil
+        }
+        return e.url
+    }
+
+    static func invalidate(source: URL) {
+        lock.lock(); defer { lock.unlock() }
+        entries[source.absoluteString] = nil
+    }
+}
+
 final class EmbyClient: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "emby_server") ?? ""
     @Published var token: String = UserDefaults.standard.string(forKey: "emby_token") ?? ""
@@ -960,6 +990,18 @@ final class EmbyClient: ObservableObject {
         return relayStreamURL(item)
     }
 
+    /// 预热时存下的最终 CDN 地址（有且新鲜才返回）。
+    func resolvedDirectURL(_ item: EmbyItem) -> URL? {
+        guard let source = remoteDirectURL(item) else { return nil }
+        return ResolvedStreamCache.fetch(source: source)
+    }
+
+    func invalidateResolvedURL(_ item: EmbyItem) {
+        if let source = remoteDirectURL(item) {
+            ResolvedStreamCache.invalidate(source: source)
+        }
+    }
+
     /// Detail-page prewarm (his pick, 2026-12-02): fetch the first
     /// chunk of the item's direct stream and drop it. The point is
     /// side effects, not the bytes — DNS resolution, the server's
@@ -976,7 +1018,11 @@ final class EmbyClient: ObservableObject {
             req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
             let t0 = Date()
             do {
-                let (bytes, _) = try await URLSession.shared.bytes(for: req)
+                let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                // 顺带把跳转后的最终地址存下来供点播直达
+                if let final = response.url, final != url {
+                    ResolvedStreamCache.store(source: url, final: final)
+                }
                 var got = 0
                 for try await _ in bytes {
                     got += 1
