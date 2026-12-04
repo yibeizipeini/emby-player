@@ -209,7 +209,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
 /// 播放器，省一次跳转往返。按源链做键，10 分钟过期（签名链
 /// 活不久）；缓存的地址失效时播放器有两级回退（源链→转发），
 /// 不会因为用了缓存就播不了。
-enum ResolvedStreamCache {
+nonisolated enum ResolvedStreamCache {
     private static let lock = NSLock()
     private static var entries: [String: (url: URL, at: Date)] = [:]
 
