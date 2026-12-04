@@ -12,6 +12,15 @@ final class PlaybackProgressBox {
     var total: Double = 0
     var buffered: Double = 0
     var stoppedReported = false
+    /// 本次打开的起始位置（续播点，秒）与「是否见过真实位置」：
+    /// 冷启动要 2~3 秒，刚打开就关掉时 mpv 还没吐出位置，
+    /// box.seconds 与 live 位置都是 0——2026-12-04 他复开
+    /// 《Doctor X》第 9 集、2 秒后关掉，stopped 报了 0，把
+    /// 上一次停在 12:44 的进度整个冲掉（服务器日志实锤）。
+    /// 没见过真实位置就退出时，stopped 改用起始位置报，
+    /// 书签不倒退。
+    var startSeconds: Double = 0
+    var sawPosition = false
     /// PlaySessionId from the item's PlaybackInfo, fetched when
     /// playback starts; progress/stopped reports carry it so the
     /// server can match the report to a real playback session
@@ -2513,7 +2522,10 @@ struct PlayerScreen: View {
 
     private func setupReporting() {
         let box = progress.box
+        box.startSeconds = Double(currentItem.resumeTicks) / 10_000_000
+        box.sawPosition = false
         coordinator.onPlay = { current, total, buffered in
+            if current > 0 { box.sawPosition = true }
             box.seconds = current
             box.total = total
             box.buffered = buffered
@@ -2684,7 +2696,12 @@ struct PlayerScreen: View {
         let box = progress.box
         guard !box.stoppedReported else { return }
         box.stoppedReported = true
-        let ticks = Int64(max(0, reportSeconds()) * 10_000_000)
+        var ticks = Int64(max(0, reportSeconds()) * 10_000_000)
+        if ticks == 0 && !box.sawPosition && box.startSeconds > 0 {
+            // 还没真正播起来就关了：用起始位置报，别把书签冲成 0
+            ticks = Int64(box.startSeconds * 10_000_000)
+            PLog.add(.player, "report stopped: no position seen, using start position")
+        }
         PLog.add(.player, "report stopped ticks=\(ticks)")
         let itemId = currentItem.Id
         if let sid = box.playSessionId {

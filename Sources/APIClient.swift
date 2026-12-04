@@ -1062,6 +1062,14 @@ final class EmbyClient: ObservableObject {
             PLog.add(.player, "pending stopped report dropped (already played) item=\(itemId)")
             return
         }
+        if let serverTicks = detail?.UserData?.PlaybackPositionTicks, serverTicks > ticks {
+            // 服务器上的位置比待补报的还靠前（他后来又看过、
+            // 或位置已被修复）：别拿旧位置把新位置盖回去
+            // （2026-12-04 第 9 集进度被反复冲掉的教训）
+            UserDefaults.standard.removeObject(forKey: Self.pendingStoppedKey)
+            PLog.add(.player, "pending stopped report dropped (server ahead) item=\(itemId)")
+            return
+        }
         let ud = detail?.UserData
         var payload: [String: Any] = [
             "Played": ud?.Played ?? false,
