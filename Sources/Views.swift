@@ -672,8 +672,10 @@ struct HeroCell: View {
                 TitleLogoView(logoURL: logoURL, title: item.Name, height: 76, centered: true)
                 metaLine
                 if let ov = item.Overview, !ov.isEmpty {
+                    // 简介字号要比上面 metaLine（subheadline）小一号
+                    // （他 2026-12-04 22:47 定的）：用 footnote。
                     Text(ov)
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundColor(.white.opacity(0.75))
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
@@ -4371,7 +4373,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.112")
+                        Text("版本 2.113")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

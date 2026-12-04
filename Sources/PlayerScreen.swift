@@ -794,8 +794,33 @@ struct PlayerScreen: View {
             applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
-        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in reportProgress() }
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshStatus() }
+        // Periodic work runs in .task loops, NOT onReceive
+        // timers: the Timer publishers were created inline in
+        // the modifier chain, and this view re-renders several
+        // times a second (every time-pos callback), so each
+        // render swapped in a fresh publisher and the 1 s timer
+        // NEVER fired — refreshStatus ran exactly once, from
+        // onAppear, in every session ever logged. That froze
+        // the speed pill at its entry value (0) through three
+        // measurement rewrites that were all blamed instead
+        // (found 2026-12-04 22:50 from the v2.112 uiSpeed audit:
+        // one single uiSpeed line per session). The 10 s
+        // progress timer had the same defect; mid-play progress
+        // reports only ever went out via pause/stop paths.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                refreshStatus()
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if Task.isCancelled { break }
+                reportProgress()
+            }
+        }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             volumeObservation = nil
