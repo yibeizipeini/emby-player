@@ -280,8 +280,18 @@ struct PlayerScreen: View {
 
     @StateObject private var coordinator: MPVPlayerView.Coordinator
     @StateObject private var progress = PlaybackProgressBoxWrapper()
-    private let progressTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
-    private let statusTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    // Timers are created inline at the .onReceive sites: storing
+    // the autoconnect publishers as properties warned under the
+    // iOS 27 SDK (generic/Publishers misuse diagnostics).
+
+    /// UIScreen.main is deprecated; the screen comes from the
+    /// window scene now. Single-scene app, so the first scene's
+    /// screen is the same display as ever.
+    private var sceneScreen: UIScreen? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+    }
 
     // Custom chrome state: every control is ours, rendered in liquid glass
     // over the bare MPVPlayerView (video only, no built-in toolbar).
@@ -759,8 +769,8 @@ struct PlayerScreen: View {
             applyScaleMode()
             AppOrientation.set(.landscape, rotateTo: .landscape)
         }
-        .onReceive(progressTimer) { _ in reportProgress() }
-        .onReceive(statusTimer) { _ in refreshStatus() }
+        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in reportProgress() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshStatus() }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             volumeObservation = nil
@@ -2275,7 +2285,7 @@ struct PlayerScreen: View {
     // MARK: - Player gestures (double-tap / drag seek / side adjust)
 
     private func doubleTapSeek(location: CGPoint) {
-        let w = max(UIScreen.main.bounds.width, 1)
+        let w = max(sceneScreen?.bounds.width ?? 0, 1)
         let delta: Double = location.x > w / 2 ? 15 : -15
         PLog.add(.gesture, "double tap \(delta > 0 ? "seek forward" : "seek back")")
         let target = min(max(sliderValue + delta, 0), max(totalTime, 1))
@@ -2298,7 +2308,7 @@ struct PlayerScreen: View {
                 // 20:17 实报：上下滑调音量也会进 2 倍速——慢起手
                 // 的滑动在原地停留超过 0.35 秒被长按抢了先）
                 if boostHeld { endBoost() }
-                let w = max(UIScreen.main.bounds.width, 1)
+                let w = max(sceneScreen?.bounds.width ?? 0, 1)
                 let dx = v.translation.width
                 let dy = v.translation.height
                 if dragKind == 0 {
@@ -2311,7 +2321,7 @@ struct PlayerScreen: View {
                         PLog.add(.gesture, "side swipe adjust")
                         dragIsBrightness = v.startLocation.x < w / 2
                         dragStartLevel = dragIsBrightness
-                            ? UIScreen.main.brightness
+                            ? CGFloat(sceneScreen?.brightness ?? 0)
                             : CGFloat(AVAudioSession.sharedInstance().outputVolume)
                     } else {
                         return
@@ -2332,7 +2342,7 @@ struct PlayerScreen: View {
                         gestureLevelIcon = value <= 0.001 ? "speaker.fill" : (value < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
                     }
                     if dragIsBrightness {
-                        UIScreen.main.brightness = value
+                        sceneScreen?.brightness = value
                     } else {
                         systemVolume = Float(value)
                         SystemVolumeSetter.set(Float(value))
@@ -3065,14 +3075,26 @@ enum SystemVolumeSetter {
 struct SystemVolumeBridge: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
         let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        v.showsRouteButton = false
         v.clipsToBounds = true
         findSlider(in: v)
+        hideRouteButton(in: v)
         return v
     }
 
     func updateUIView(_ uiView: MPVolumeView, context: Context) {
         if SystemVolumeSetter.slider == nil { findSlider(in: uiView) }
+        hideRouteButton(in: uiView)
+    }
+
+    /// showsRouteButton is deprecated; hide the route button
+    /// subview directly (the view is 1x1 and clipped anyway, this
+    /// only exists to drive the system volume slider).
+    private func hideRouteButton(in view: MPVolumeView) {
+        DispatchQueue.main.async {
+            for sub in view.subviews where sub is UIButton {
+                sub.isHidden = true
+            }
+        }
     }
 
     private func findSlider(in view: MPVolumeView) {

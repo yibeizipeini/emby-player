@@ -495,7 +495,7 @@ public final class MPVPlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
         metalLayer.frame = view.bounds
-        metalLayer.contentsScale = UIScreen.main.nativeScale
+        metalLayer.contentsScale = traitCollection.displayScale
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
         view.layer.addSublayer(metalLayer)

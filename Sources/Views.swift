@@ -2909,8 +2909,8 @@ struct DetailView: View {
                         }
                     }
                     .onAppear { jumpToResumeIfNeeded(proxy) }
-                    .onChange(of: selectedSeason) { _ in jumpToResumeIfNeeded(proxy) }
-                    .onChange(of: episodes) { _ in jumpToResumeIfNeeded(proxy) }
+                    .onChange(of: selectedSeason) { jumpToResumeIfNeeded(proxy) }
+                    .onChange(of: episodes) { jumpToResumeIfNeeded(proxy) }
                 }
             }
         }
@@ -4354,7 +4354,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.107")
+                        Text("版本 2.108")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

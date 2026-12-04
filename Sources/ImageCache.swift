@@ -51,20 +51,19 @@ final class ImageCacheStore {
     func load(url: URL) async -> UIImage? {
         if let hit = cachedImage(for: url) { return hit }
         let key = url.absoluteString
-        inFlightLock.lock()
-        if let existing = inFlight[key] {
-            inFlightLock.unlock()
-            return await existing.value
+        // Check-and-store stays atomic under one lock, as before,
+        // but via withLock: calling lock()/unlock() directly from
+        // an async context warns under Swift 6.
+        let task: Task<UIImage?, Never> = inFlightLock.withLock {
+            if let existing = inFlight[key] { return existing }
+            let t = Task.detached { [self] in
+                let img = await download(url)
+                inFlightLock.withLock { inFlight[key] = nil }
+                return img
+            }
+            inFlight[key] = t
+            return t
         }
-        let task = Task.detached { [self] in
-            let img = await download(url)
-            inFlightLock.lock()
-            inFlight[key] = nil
-            inFlightLock.unlock()
-            return img
-        }
-        inFlight[key] = task
-        inFlightLock.unlock()
         return await task.value
     }
 

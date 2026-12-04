@@ -321,7 +321,7 @@ final class EmbyClient: ObservableObject {
 
     func removeServer(_ s: SavedServer) {
         let wasActive = s.id == activeServerId
-        var list = savedServers.filter { $0.id != s.id }
+        let list = savedServers.filter { $0.id != s.id }
         savedServers = list
         Self.storeServerList(list)
         if wasActive {
