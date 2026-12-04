@@ -342,12 +342,23 @@ actor GuangyaService {
 
     // MARK: business API (list + download URL)
 
-    private func throttle(_ last: inout Date) async {
-        let wait = 0.5 - Date().timeIntervalSince(last)
+    // (No inout parameter: actor-isolated properties cannot be
+    // passed inout to an async call — that was the v2.116 first
+    // build's compile error. Two fixed helpers instead.)
+    private func throttleList() async {
+        let wait = 0.5 - Date().timeIntervalSince(lastListAt)
         if wait > 0 {
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
         }
-        last = Date()
+        lastListAt = Date()
+    }
+
+    private func throttleDownload() async {
+        let wait = 0.5 - Date().timeIntervalSince(lastDownloadAt)
+        if wait > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+        }
+        lastDownloadAt = Date()
     }
 
     /// One business-domain call with the driver's recovery:
@@ -382,7 +393,7 @@ actor GuangyaService {
         var entries: [GYEntry] = []
         var page = 0
         while true {
-            await throttle(&lastListAt)
+            await throttleList()
             let json = try await apiPOST(
                 path: "/nd.bizuserres.s/v1/file/get_file_list",
                 body: ["parentId": parentId, "page": page, "pageSize": 100,
@@ -406,7 +417,7 @@ actor GuangyaService {
     }
 
     private func downloadURL(fileId: String) async throws -> URL {
-        await throttle(&lastDownloadAt)
+        await throttleDownload()
         let json = try await apiPOST(
             path: "/nd.bizuserres.s/v1/get_res_download_url",
             body: ["fileId": fileId])
