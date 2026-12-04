@@ -203,7 +203,6 @@ struct SavedServer: Codable, Identifiable, Equatable {
     }
 }
 
-@MainActor
 /// 预解析缓存（磊哥 2026-12-04 选的起播小优化）：详情页预热时
 /// 把 /d/ 链 302 跳转后的最终 CDN 地址存下来，点播时直接给
 /// 播放器，省一次跳转往返。按源链做键，10 分钟过期（签名链
@@ -234,6 +233,7 @@ nonisolated enum ResolvedStreamCache {
     }
 }
 
+@MainActor
 final class EmbyClient: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "emby_server") ?? ""
     @Published var token: String = UserDefaults.standard.string(forKey: "emby_token") ?? ""
