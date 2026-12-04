@@ -1956,9 +1956,8 @@ struct PlayerScreen: View {
             switchEpisode(ep)
         } label: {
             HStack(spacing: 12) {
-                episodeThumb(ep)
+                episodeThumb(ep, isCurrent: isCurrent)
                 VStack(alignment: .leading, spacing: 3) {
-                    // 文字列吃掉剩余宽度，右侧徽章不许被挤出面板（他 2026-11-30 指出「播放中」超出面板右缘）
                     Text(episodeRowTitle(ep))
                         .font(.footnote).bold()
                         .foregroundColor(.white)
@@ -2003,17 +2002,10 @@ struct PlayerScreen: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer()
-                if isCurrent {
-                    Text("播放中")
-                        .font(.caption2).bold()
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.red)
-                        .clipShape(Capsule())
-                } else if ep.UserData?.Played == true {
+                // 「播放中」不再占行尾（他 2026-12-04 21:59 定：
+                // 它挤占文字列、标题简介显示不全）——已移到剧集
+                // 图右下角、顶替原时长徽章，见 episodeThumb。
+                if !isCurrent, ep.UserData?.Played == true {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(.green)
                 }
@@ -2026,7 +2018,7 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
     }
 
-    private func episodeThumb(_ ep: EmbyItem) -> some View {
+    private func episodeThumb(_ ep: EmbyItem, isCurrent: Bool) -> some View {
         CachedAsyncImage(url: client.imageURL(ep, maxHeight: 160)) { img in
             img.resizable().scaledToFill()
         } placeholder: {
@@ -2038,30 +2030,24 @@ struct PlayerScreen: View {
         }
         .frame(width: 104, height: 58)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        // 时长徽章在图内右下角（字号 8 点，否则一小时以上的
-        // 时长能占半张图——2026-12-02 截图实锤）。已看百分比
-        // 不再进图：2026-12-03 起改成简介下方一条红线表示进度。
+        // 图内右下角原来是时长徽章，他 2026-12-04 21:59 定：
+        // 时长移除、让位给「播放中」——只有正在播的这集在右下
+        // 角挂红色「播放中」胶囊（沿用角标的 8 点字号与内边距，
+        // 不占行尾文字列的宽度）。已看百分比早在 2026-12-03
+        // 就改成简介下方一条红线，不在图里。
         .overlay(alignment: .bottomTrailing) {
-            // Duration only, bottom-right. The watched-% badge
-            // that used to sit bottom-left moved OUT of the
-            // thumbnail: it is now the red progress line under
-            // the row's overview text (his call 2026-12-03).
-            if let ticks = ep.RunTimeTicks, ticks > 0 {
-                thumbBadge(formatTime(Double(ticks) / 10_000_000))
+            if isCurrent {
+                Text("播放中")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .background(Color.red)
+                    .clipShape(Capsule())
                     .padding(3)
             }
         }
-    }
-
-    private func thumbBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 8, weight: .bold))
-            .foregroundColor(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 1)
-            .background(Color.black.opacity(0.55))
-            .clipShape(Capsule())
     }
 
     private func episodeRowTitle(_ ep: EmbyItem) -> String {
@@ -2661,9 +2647,14 @@ struct PlayerScreen: View {
         if let info = coordinator.playerLayer?.player.dynamicInfo {
             let bytes = Int64(info.bytesRead)
             if let last = lastBytesRead, bytes >= last {
-                speedSamples.append(bytes - last)
-                if speedSamples.count > 5 { speedSamples.removeFirst() }
-                netSpeedBps = speedSamples.reduce(0, +) / Int64(speedSamples.count)
+                let delta = bytes - last
+                // stream-pos jumps on seeks: a seek re-bases the
+                // baseline instead of inflating one sample.
+                if delta <= 100_000_000 {
+                    speedSamples.append(delta)
+                    if speedSamples.count > 5 { speedSamples.removeFirst() }
+                    netSpeedBps = speedSamples.reduce(0, +) / Int64(speedSamples.count)
+                }
             }
             lastBytesRead = bytes
         }

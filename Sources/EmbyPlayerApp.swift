@@ -25,7 +25,7 @@ enum AppOrientation {
         // — the 2026-12-04 half-screen relapse lives somewhere in
         // this geometry-update path, and the scene's own report of
         // its bounds is half the evidence.
-        PLog.add(.player, "orientation set mask=\(newMask.rawValue) rotateTo=\(orientation.rawValue) sceneBounds=\(scene.screen.bounds) sceneOrientation=\(scene.interfaceOrientation.rawValue)")
+        PLog.add(.player, "orientation set mask=\(newMask.rawValue) rotateTo=\(orientation.rawValue) sceneBounds=\(scene.screen.bounds) sceneOrientation=\(scene.effectiveGeometry.interfaceOrientation.rawValue)")
         scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
     }

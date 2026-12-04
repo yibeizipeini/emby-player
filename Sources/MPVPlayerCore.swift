@@ -249,10 +249,10 @@ public final class MPVPlayerTrack: MPVSubtitleInfo {
 // MARK: - Dynamic info (network speed pill)
 
 public struct MPVDynamicInfo {
-    /// Cumulative bytes pulled by the demuxer (its own
-    /// total-bytes counter; see accumulateCacheBytes). The UI
-    /// only differences it once a second, which is exactly the
-    /// smoothed download speed it displays.
+    /// Cumulative bytes pulled from the stream (stream-pos;
+    /// see accumulateCacheBytes). The UI only differences it
+    /// once a second, which is exactly the smoothed download
+    /// speed it displays.
     public var bytesRead: Int64
 }
 
@@ -650,7 +650,6 @@ public final class MPVPlayerViewController: UIViewController {
         mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE)
         mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE)
         mpv_observe_property(mpv, 0, "sid", MPV_FORMAT_INT64)
-        mpv_observe_property(mpv, 0, "cache-speed", MPV_FORMAT_INT64)
         mpv_set_wakeup_callback(mpv, { ctx in
             guard let ctx else { return }
             let vc = Unmanaged<MPVPlayerViewController>.fromOpaque(ctx).takeUnretainedValue()
@@ -1111,7 +1110,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     private var cacheFlag = false
     private var endedFlag = false
     private var failedFlag = false
-    private var didLogCacheProbe = false
+    private var lastSpeedLogAt = Date.distantPast
 
     init(url: URL, options: MPVOptions, coordinator: MPVPlayerView.Coordinator) {
         self.url = url
@@ -1229,7 +1228,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     func engineDidStartFile() {
         fileLoaded = false
         didAutoPickSubtitle = false
-        didLogCacheProbe = false
+        lastSpeedLogAt = Date.distantPast
         endedFlag = false
         failedFlag = false
         state = .preparing
@@ -1296,8 +1295,6 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             }
         case "sid":
             syncSubtitleSelection()
-        case "cache-speed":
-            accumulateCacheBytes()
         default:
             break
         }
@@ -1360,24 +1357,28 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
 
     // MARK: Network byte counter
 
-    /// Speed-pill source: the demuxer cache's own cumulative
-    /// byte counter (demuxer-cache-state/total-bytes), read
-    /// directly — it moves whenever the reader thread pulls
-    /// data. (The original "cache-speed" integration was removed
-    /// at his word on 2026-12-04: cache-speed reads 0 whenever
-    /// the reader is momentarily idle, and sparse event delivery
-    /// starved the integral — the pill sat at 0 KB/s for whole
-    /// sessions.) The first sample of each file logs both raw
-    /// values, so if the pill ever misbehaves again the evidence
-    /// is already in the log (his 2026-12-04 rule).
+    /// Speed-pill source: "stream-pos", the raw byte position
+    /// the stream reader has reached. With the demuxer cache on
+    /// (our config), the reader runs ahead of playback, so this
+    /// is the download frontier and its per-second delta is the
+    /// throughput. Two earlier sources failed on device, both
+    /// proven by the 2026-12-04 22:03 log: the "cache-speed"
+    /// integral starved (speed reads 0 whenever the reader idles
+    /// between bursts), and demuxer-cache-state/total-bytes read
+    /// via getInt returned 0 in every single sample; both dead
+    /// sources were fully removed at his word the same night.
+    /// Once a second this logs the raw stream-pos, so the
+    /// pill's math can be audited against reality from any
+    /// uploaded log (his 2026-12-04 logging-first rule).
     private func accumulateCacheBytes() {
-        let totalBytes = viewController.getInt("demuxer-cache-state/total-bytes")
-        if !didLogCacheProbe {
-            didLogCacheProbe = true
-            PLog.add(.player, "cache probe totalBytes=\(totalBytes) cacheSpeed=\(viewController.getInt("cache-speed"))")
+        let streamPos = viewController.getInt("stream-pos")
+        if streamPos > 0 {
+            currentBytesRead = streamPos
         }
-        if totalBytes > 0 {
-            currentBytesRead = totalBytes
+        let now = Date()
+        if now.timeIntervalSince(lastSpeedLogAt) >= 1 {
+            lastSpeedLogAt = now
+            PLog.add(.player, "speed t=\(Int(viewController.getDouble("time-pos"))) streamPos=\(streamPos)")
         }
     }
 }
