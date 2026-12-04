@@ -249,9 +249,9 @@ public final class MPVPlayerTrack: MPVSubtitleInfo {
 // MARK: - Dynamic info (network speed pill)
 
 public struct MPVDynamicInfo {
-    /// Cumulative bytes pulled by the demuxer. mpv exposes no direct
-    /// counter, so the layer integrates "cache-speed" over time; the
-    /// UI only differences it once a second, which is exactly the
+    /// Cumulative bytes pulled by the demuxer (its own
+    /// total-bytes counter; see accumulateCacheBytes). The UI
+    /// only differences it once a second, which is exactly the
     /// smoothed download speed it displays.
     public var bytesRead: Int64
 }
@@ -487,6 +487,7 @@ public final class MPVPlayerViewController: UIViewController {
     // instance is a detail-page precache (see MPVOptions.precache).
     var precacheMode = false
     private var didSetup = false
+    private var lastGeometryLog: String?
     private var shuttingDown = false
     private var wasPlayingBeforeBackground = false
     private var lastSubtitleStyleKey: String?
@@ -496,6 +497,7 @@ public final class MPVPlayerViewController: UIViewController {
         view.backgroundColor = .black
         metalLayer.frame = view.bounds
         metalLayer.contentsScale = traitCollection.displayScale
+        PLog.add(.player, "viewDidLoad precache=\(precacheMode) bounds=\(view.bounds) traitScale=\(traitCollection.displayScale)")
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
         view.layer.addSublayer(metalLayer)
@@ -507,8 +509,36 @@ public final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    /// Geometry heartbeat for the 2026-12-04 half-screen relapse
+    /// (same portrait-strip symptom as 2026-12-02): log every
+    /// distinct geometry the layer passes through, so one repro
+    /// shows whether view.bounds itself stayed portrait (SwiftUI
+    /// embedding never resized us) or the layer lagged behind
+    /// correct bounds. Change-only, so it cannot flood the log.
+    private func logGeometry(_ tag: String) {
+        let line = "\(tag) precache=\(precacheMode) bounds=\(view.bounds) frame=\(metalLayer.frame) drawable=\(metalLayer.drawableSize) scale=\(metalLayer.contentsScale)"
+        if line != lastGeometryLog {
+            lastGeometryLog = line
+            PLog.add(.player, "geometry \(line)")
+        }
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        logGeometry("appear")
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // Re-derive the scale from the window's screen on every
+        // layout instead of trusting the value cached in
+        // viewDidLoad: since v2.108 that cache comes from
+        // traitCollection, and a stale or wrong scale poisons
+        // every drawableSize target computed below.
+        let liveScale = view.window?.windowScene?.screen.nativeScale ?? traitCollection.displayScale
+        if liveScale > 0, metalLayer.contentsScale != liveScale {
+            metalLayer.contentsScale = liveScale
+        }
         metalLayer.frame = view.bounds
         if view.bounds.width > 1, view.bounds.height > 1 {
             // Assign only on a REAL change: re-assigning the same
@@ -522,6 +552,7 @@ public final class MPVPlayerViewController: UIViewController {
                 metalLayer.drawableSize = target
             }
         }
+        logGeometry("layout")
     }
 
     /// Rotation insurance (his screenshot, 2026-12-02 21:50:
@@ -534,6 +565,7 @@ public final class MPVPlayerViewController: UIViewController {
     public override func viewWillTransition(to size: CGSize,
                                             with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
+        PLog.add(.player, "transition to size=\(size) currentBounds=\(view.bounds)")
         coordinator.animate(alongsideTransition: { _ in
             self.metalLayer.frame = CGRect(origin: .zero, size: size)
             if size.width > 1, size.height > 1 {
@@ -544,6 +576,8 @@ public final class MPVPlayerViewController: UIViewController {
                     self.metalLayer.drawableSize = target
                 }
             }
+        }, completion: { _ in
+            self.logGeometry("transitionEnd")
         })
     }
 
@@ -767,6 +801,8 @@ public final class MPVPlayerViewController: UIViewController {
     func loadFile(_ url: URL, start: TimeInterval) {
         playUrl = url
         playStartTime = start
+        // Host only, never the full signed URL (it carries tokens).
+        PLog.add(.player, "loadfile host=\(url.host ?? "?") start=\(Int(start))s")
         guard mpv != nil else { return }
         // "start" is a per-file option; setting it as a property right
         // before loadfile applies it to the file being loaded.
@@ -1075,7 +1111,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     private var cacheFlag = false
     private var endedFlag = false
     private var failedFlag = false
-    private var lastCacheSampleAt: Date?
+    private var didLogCacheProbe = false
 
     init(url: URL, options: MPVOptions, coordinator: MPVPlayerView.Coordinator) {
         self.url = url
@@ -1193,6 +1229,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     func engineDidStartFile() {
         fileLoaded = false
         didAutoPickSubtitle = false
+        didLogCacheProbe = false
         endedFlag = false
         failedFlag = false
         state = .preparing
@@ -1321,17 +1358,27 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         }
     }
 
-    // MARK: Network byte counter (cache-speed integration)
+    // MARK: Network byte counter
 
+    /// Speed-pill source: the demuxer cache's own cumulative
+    /// byte counter (demuxer-cache-state/total-bytes), read
+    /// directly — it moves whenever the reader thread pulls
+    /// data. (The original "cache-speed" integration was removed
+    /// at his word on 2026-12-04: cache-speed reads 0 whenever
+    /// the reader is momentarily idle, and sparse event delivery
+    /// starved the integral — the pill sat at 0 KB/s for whole
+    /// sessions.) The first sample of each file logs both raw
+    /// values, so if the pill ever misbehaves again the evidence
+    /// is already in the log (his 2026-12-04 rule).
     private func accumulateCacheBytes() {
-        let now = Date()
-        if let last = lastCacheSampleAt {
-            let dt = now.timeIntervalSince(last)
-            if dt > 0, dt < 5 {
-                currentBytesRead += Int64(Double(viewController.getInt("cache-speed")) * dt)
-            }
+        let totalBytes = viewController.getInt("demuxer-cache-state/total-bytes")
+        if !didLogCacheProbe {
+            didLogCacheProbe = true
+            PLog.add(.player, "cache probe totalBytes=\(totalBytes) cacheSpeed=\(viewController.getInt("cache-speed"))")
         }
-        lastCacheSampleAt = now
+        if totalBytes > 0 {
+            currentBytesRead = totalBytes
+        }
     }
 }
 

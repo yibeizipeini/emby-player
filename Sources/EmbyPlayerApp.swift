@@ -16,7 +16,16 @@ enum AppOrientation {
     static func set(_ newMask: UIInterfaceOrientationMask, rotateTo orientation: UIInterfaceOrientationMask) {
         mask = newMask
         guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first else { return }
+            .compactMap({ $0 as? UIWindowScene }).first else {
+            PLog.add(.player, "orientation set mask=\(newMask.rawValue) rotateTo=\(orientation.rawValue) NO SCENE")
+            return
+        }
+        // Logged unconditionally (2026-12-04, his standing rule:
+        // logging is built in BEFORE problems, not bolted on after)
+        // — the 2026-12-04 half-screen relapse lives somewhere in
+        // this geometry-update path, and the scene's own report of
+        // its bounds is half the evidence.
+        PLog.add(.player, "orientation set mask=\(newMask.rawValue) rotateTo=\(orientation.rawValue) sceneBounds=\(scene.screen.bounds) sceneOrientation=\(scene.interfaceOrientation.rawValue)")
         scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
     }
@@ -26,6 +35,10 @@ enum AppOrientation {
 struct EmbyPlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var client = EmbyClient()
+
+    init() {
+        PLog.add(.player, "app launched")
+    }
 
     var body: some Scene {
         WindowGroup {

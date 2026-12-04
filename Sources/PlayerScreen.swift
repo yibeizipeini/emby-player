@@ -2127,7 +2127,10 @@ struct PlayerScreen: View {
         }
         guard currentItem.Id == forId,
               let idx = episodes.firstIndex(where: { $0.Id == forId }),
-              idx + 1 < episodes.count else { return }
+              idx + 1 < episodes.count else {
+            PLog.add(.episodes, "upnext: none for \(forId)")
+            return
+        }
         upNextItem = episodes[idx + 1]
         // Preload the next episode into the player's own cache and
         // say so once (his ask, 2026-12-02; the wording is ours):
@@ -2135,6 +2138,7 @@ struct PlayerScreen: View {
         // buffered opening instead of a cold start.
         if let next = upNextItem {
             coordinator.playerLayer?.prefetchNext(url: client.directStreamURL(next))
+            PLog.add(.episodes, "prefetch next \(next.Id)")
             showSkipToast("下一集已预加载")
         }
     }
@@ -2153,7 +2157,10 @@ struct PlayerScreen: View {
                 episodesSeriesId = sid
             }
             guard let idx = episodes.firstIndex(where: { $0.Id == currentItem.Id }),
-                  idx + 1 < episodes.count else { return }
+                  idx + 1 < episodes.count else {
+                PLog.add(.episodes, "autoplay: no next episode (end of series)")
+                return
+            }
             let next = episodes[idx + 1]
             PLog.add(.episodes, "autoplay next -> \(next.Id) \(next.Name)")
             switchEpisode(next)
@@ -2665,6 +2672,21 @@ struct PlayerScreen: View {
     // MARK: - Emby playback reporting
 
     private func setupReporting() {
+        // Which delivery route this item is playing through —
+        // logged at every item start (his 2026-12-04 standing
+        // rule: the log is written before there is a problem to
+        // explain, so a slow or failed start already has its
+        // route on record).
+        let route: String
+        if relayFallbackItemId == currentItem.Id {
+            route = "relay-fallback"
+        } else if resolvedFallbackItemId != currentItem.Id,
+                  client.resolvedDirectURL(currentItem) != nil {
+            route = "resolved-cdn"
+        } else {
+            route = "direct"
+        }
+        PLog.add(.player, "play route=\(route) host=\(playURL.host ?? "?") item=\(currentItem.Id)")
         let box = progress.box
         box.startSeconds = Double(currentItem.resumeTicks) / 10_000_000
         box.sawPosition = false
@@ -2759,13 +2781,22 @@ struct PlayerScreen: View {
         // 序化跳过去，并把 box 的起始点同步成校正值（v2.102
         // 的零位兜底按它走）。
         Task {
-            guard let fresh = try? await client.fetchItemDetail(id: startedItemId) else { return }
+            guard let fresh = try? await client.fetchItemDetail(id: startedItemId) else {
+                PLog.add(.player, "resume check: fetch failed item=\(startedItemId)")
+                return
+            }
             let serverSeconds = Double(fresh.resumeTicks) / 10_000_000
             guard currentItem.Id == startedItemId, !userSeeked else { return }
             let localStart = box.startSeconds
             let nowSeconds = box.seconds > 0 ? box.seconds : localStart
-            guard serverSeconds > localStart + 2, serverSeconds > nowSeconds + 5,
-                  nowSeconds <= localStart + 20 else { return }
+            // The decision is logged either way (2026-12-04 rule):
+            // on 2026-12-04 only the correction branch logged, and
+            // the "why did it start from the old spot" question had
+            // to be reconstructed from three separate logs.
+            let willCorrect = serverSeconds > localStart + 2 && serverSeconds > nowSeconds + 5
+                && nowSeconds <= localStart + 20
+            PLog.add(.player, "resume check server=\(Int(serverSeconds)) local=\(Int(localStart)) now=\(Int(nowSeconds)) -> \(willCorrect ? "correct" : "keep")")
+            guard willCorrect else { return }
             box.startSeconds = serverSeconds
             PLog.add(.player, "resume start corrected \(Int(localStart))->\(Int(serverSeconds)) (stale local data)")
             seek(to: serverSeconds)
