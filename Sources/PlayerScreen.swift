@@ -1261,7 +1261,7 @@ struct PlayerScreen: View {
                                 .padding(.vertical, 26)
                             }
                             ForEach(subtitleInfos, id: \.subtitleID) { info in
-                                subtitleRow(title: info.name, icon: nil, selected: selectedSubID == info.subtitleID) {
+                                subtitleRow(title: subtitleDisplayName(info), icon: nil, selected: selectedSubID == info.subtitleID) {
                                     selectSubtitle(info)
                                     closeSubtitles()
                                 }
@@ -1668,6 +1668,48 @@ struct PlayerScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// 字幕面板的显示名一律简体中文（磊哥 2026-12-04：有些片
+    /// 的字幕轨标题是文件里嵌的英文名，如 Traditional/Arabic，
+    /// 他看不懂）。只改面板显示，轨道本身的名字不动（自动选
+    /// 字幕、日志都还按原名走）。认不出的原样显示。
+    private func subtitleDisplayName(_ info: any MPVSubtitleInfo) -> String {
+        let raw = info.name
+        // 本来就是中文的（含简繁字形）直接用
+        if raw.range(of: "[\\u{4e00}-\\u{9fff}]", options: .regularExpression) != nil {
+            return raw
+        }
+        let lower = raw.lowercased()
+        var base: String?
+        if lower.contains("simplified") || lower.contains("chs") {
+            base = "简体中文"
+        } else if lower.contains("traditional") || lower.contains("cht") {
+            base = "繁体中文"
+        } else {
+            let table: [(String, String)] = [
+                ("cantonese", "粤语"), ("mandarin", "国语"), ("chinese", "中文"),
+                ("arabic", "阿拉伯语"), ("czech", "捷克语"), ("danish", "丹麦语"),
+                ("german", "德语"), ("greek", "希腊语"), ("english", "英语"),
+                ("spanish", "西班牙语"), ("finnish", "芬兰语"), ("filipino", "菲律宾语"),
+                ("french", "法语"), ("hebrew", "希伯来语"), ("croatian", "克罗地亚语"),
+                ("hungarian", "匈牙利语"), ("indonesian", "印尼语"), ("italian", "意大利语"),
+                ("japanese", "日语"), ("korean", "韩语"), ("malay", "马来语"),
+                ("norwegian", "挪威语"), ("dutch", "荷兰语"), ("polish", "波兰语"),
+                ("portuguese", "葡萄牙语"), ("romanian", "罗马尼亚语"), ("russian", "俄语"),
+                ("swedish", "瑞典语"), ("thai", "泰语"), ("turkish", "土耳其语"),
+                ("ukrainian", "乌克兰语"), ("vietnamese", "越南语"),
+            ]
+            for (en, zh) in table where lower.contains(en) { base = zh; break }
+        }
+        if base == nil, let code = (info as? MPVPlayerTrack)?.languageCode,
+           let zh = Locale(identifier: "zh-Hans").localizedString(forLanguageCode: code) {
+            base = zh
+        }
+        guard var name = base else { return raw }
+        if lower.contains("sdh") { name += " SDH" }
+        if lower.contains("forced") { name += "（强制）" }
+        return name
     }
 
     private func selectSubtitle(_ info: any MPVSubtitleInfo) {
