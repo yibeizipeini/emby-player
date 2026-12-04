@@ -1239,7 +1239,6 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     func engineDidStartFile() {
         fileLoaded = false
         didAutoPickSubtitle = false
-        lastSpeedLogAt = Date.distantPast
         endedFlag = false
         failedFlag = false
         state = .preparing
