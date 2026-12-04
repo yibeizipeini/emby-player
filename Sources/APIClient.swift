@@ -1018,7 +1018,75 @@ final class EmbyClient: ObservableObject {
     func reportStopped(itemId: String, positionTicks: Int64, sessionId: String?) {
         var json: [String: Any] = ["ItemId": itemId, "PositionTicks": positionTicks]
         if let sessionId { json["PlaySessionId"] = sessionId }
-        post(path: "/Sessions/Playing/Stopped", json: json, label: "stopped sid=\(sessionId != nil)")
+        // stopped 是唯一会把续播位置写进服务器的上报，丢了
+        // 续播就丢了（他 2026-12-03 20:34 的 5 次 progress
+        // netfail 就是前车之鉴）：失败隔 3 秒、10 秒各重报
+        // 一次，都失败才把最后位置留存本机，下次打开 App 补报
+        Task {
+            var ok = false
+            for attempt in 0..<3 {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(attempt == 1 ? 3 : 10) * 1_000_000_000)
+                }
+                ok = await postOnce(path: "/Sessions/Playing/Stopped", json: json,
+                                    label: "stopped sid=\(sessionId != nil)")
+                if ok { break }
+                PLog.add(.player, "report stopped retry \(attempt + 1)/3 failed")
+            }
+            if !ok { savePendingStoppedReport(itemId: itemId, positionTicks: positionTicks) }
+        }
+    }
+
+    /// 上报失败的最后进度留存（他 2026-12-03 20:44 定的欠账，
+    /// 20:50 再确认）：stopped 三次重报都失败时把 {itemId,
+    /// ticks} 存本机；下次打开 App 时直接回写 UserData 补报
+    /// （不走 Sessions，避免旧 PlaySessionId 失效的 400）。
+    /// 已观看的条目不补（已观看 ⇒ 没进度），补完即清。
+    private static let pendingStoppedKey = "pending_stopped_report_v1"
+
+    private func savePendingStoppedReport(itemId: String, positionTicks: Int64) {
+        guard positionTicks > 0 else { return }
+        let dict: [String: Any] = ["itemId": itemId, "ticks": positionTicks,
+                                   "savedAt": Date().timeIntervalSince1970]
+        UserDefaults.standard.set(dict, forKey: Self.pendingStoppedKey)
+        PLog.add(.player, "pending stopped report saved item=\(itemId) ticks=\(positionTicks)")
+    }
+
+    func flushPendingStoppedReport() async {
+        guard let dict = UserDefaults.standard.dictionary(forKey: Self.pendingStoppedKey),
+              let itemId = dict["itemId"] as? String,
+              let ticks = (dict["ticks"] as? NSNumber)?.int64Value, ticks > 0 else { return }
+        let detail = try? await fetchItemDetail(id: itemId)
+        if detail?.UserData?.Played == true {
+            UserDefaults.standard.removeObject(forKey: Self.pendingStoppedKey)
+            PLog.add(.player, "pending stopped report dropped (already played) item=\(itemId)")
+            return
+        }
+        let ud = detail?.UserData
+        var payload: [String: Any] = [
+            "Played": ud?.Played ?? false,
+            "PlaybackPositionTicks": ticks,
+        ]
+        if let total = detail?.RunTimeTicks, total > 0 {
+            payload["PlayedPercentage"] = Double(ticks) / Double(total) * 100
+        }
+        if let fav = ud?.IsFavorite { payload["IsFavorite"] = fav }
+        if let pc = ud?.PlayCount { payload["PlayCount"] = pc }
+        if let lpd = ud?.LastPlayedDate { payload["LastPlayedDate"] = lpd }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let req = makeRequest(path: "/Users/\(userId)/Items/\(itemId)/UserData", method: "POST", body: body)
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200..<300).contains(code) else {
+                PLog.error(.player, "pending stopped report flush failed http=\(code)")
+                return
+            }
+            UserDefaults.standard.removeObject(forKey: Self.pendingStoppedKey)
+            PLog.add(.player, "pending stopped report flushed item=\(itemId) ticks=\(ticks)")
+        } catch {
+            PLog.add(.player, "pending stopped report flush netfail: \(error.localizedDescription)")
+        }
     }
 
     /// Ask the server to open a playback session for an item and
@@ -1047,20 +1115,36 @@ final class EmbyClient: ObservableObject {
     /// to the user-data endpoint). "stopped" failures are errors:
     /// that report is the one that persists the resume position.
     private func post(path: String, json: [String: Any], label: String) {
-        guard let body = try? JSONSerialization.data(withJSONObject: json) else { return }
+        Task { _ = await postOnce(path: path, json: json, label: label) }
+    }
+
+    /// One POST attempt that returns whether it landed (2xx).
+    /// reportStopped retries through this; playing/progress keep
+    /// the fire-and-forget post above (progress is superseded by
+    /// the next 10-second tick anyway).
+    private func postOnce(path: String, json: [String: Any], label: String) async -> Bool {
+        guard let body = try? JSONSerialization.data(withJSONObject: json) else { return false }
         let req = makeRequest(path: path, method: "POST", body: body)
-        URLSession.shared.dataTask(with: req) { _, resp, err in
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            if let err {
-                PLog.add(.player, "report \(label) netfail: \(err.localizedDescription)")
-            } else if !(200..<300).contains(code) {
-                if label == "stopped" {
+            guard (200..<300).contains(code) else {
+                // 顺手修一个旧 bug：原来这里写 label == "stopped"，
+                // 但传进来的 label 是 "stopped sid=..."，恒不相等，
+                // stopped 的失败从没走过 PLog.error（也就从没触发
+                // 自动上传）
+                if label.hasPrefix("stopped") {
                     PLog.error(.player, "report \(label) http=\(code)")
                 } else {
                     PLog.add(.player, "report \(label) http=\(code)")
                 }
+                return false
             }
-        }.resume()
+            return true
+        } catch {
+            PLog.add(.player, "report \(label) netfail: \(error.localizedDescription)")
+            return false
+        }
     }
 }
 

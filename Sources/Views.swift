@@ -432,6 +432,10 @@ struct HomeView: View {
 
     private func load() async {
         heroLoading = true
+        // 上次退出时没报上去的最后进度，在这里补报（他
+        // 2026-12-03 20:44 定的欠账：上报失败重试＋下次打开
+        // App 补报）。无留存时这一步什么都不做。
+        await client.flushPendingStoppedReport()
         // 重载期间撤掉旧的失败提示：原来不清，加载中会同时挂着
         // 转圈占位和「加载失败」两块（他 2026-12-03 01:16 截图
         // 里同屏出现），看着像页面在闪
@@ -2203,14 +2207,35 @@ struct DetailView: View {
         let targetId = current.Id
         let newValue = !isPlayed
         isPlayed = newValue
+        // 整部剧的标记是服务器往下铺的（2026-12-04 拿《鱿鱼
+        // 游戏》在他自建 Emby 上实测：对剧发一次标记，三季
+        // 18 集全部跟着变，标已看时各集进度一并清零）。这里
+        // 先把本地剧集列表逐集乐观对齐，绿勾/进度条点完立刻
+        // 变，不用退出重进（他 2026-12-04 报的瑕疵）；写失败
+        // 整表回滚，最后发无参通知整页对账重拉。
+        let snapshot = episodes
+        for idx in episodes.indices {
+            if episodes[idx].UserData == nil {
+                episodes[idx].UserData = EmbyItem.ItemUserData(
+                    PlaybackPositionTicks: nil, Played: nil, PlayedPercentage: nil,
+                    IsFavorite: nil, PlayCount: nil, LastPlayedDate: nil)
+            }
+            episodes[idx].UserData?.Played = newValue
+            if newValue {
+                episodes[idx].UserData?.PlaybackPositionTicks = 0
+                episodes[idx].UserData?.PlayedPercentage = 0
+            }
+        }
         Task {
             do {
                 try await client.setPlayed(itemId: targetId, played: newValue)
                 ToastCenter.shared.show(newValue ? "已标记已观看" : "已标记未看")
             } catch {
                 isPlayed = !newValue
+                episodes = snapshot
                 ToastCenter.shared.show("标记失败", ok: false)
             }
+            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
         }
     }
 
@@ -4285,7 +4310,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.100")
+                        Text("版本 2.101")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
