@@ -2924,10 +2924,14 @@ struct PlayerScreen: View {
         }
         let sel = coordinator.subtitleModel.selectedSubtitleInfo
         PLog.add(.tracks, "subtitle state selected=\(sel?.name ?? "none") cues=\(coordinator.subtitleModel.parts.count)")
+        let ticks = Int64(max(0, reportSeconds()) * 10_000_000)
+        // The local copy is written BEFORE the session guard:
+        // it must land even when the server report is skipped
+        // or fails (his 2026-12-04 23:30 ask).
+        client.noteLocalProgress(itemId: currentItem.Id, ticks: ticks)
         // No session id yet -> skip this tick; a bare report is
         // exactly what the server 400s (2026-12-03 log).
         guard let sid = progress.box.playSessionId else { return }
-        let ticks = Int64(max(0, reportSeconds()) * 10_000_000)
         PLog.add(.player, "report progress ticks=\(ticks)")
         client.reportProgress(itemId: currentItem.Id,
                               positionTicks: ticks,
@@ -2954,6 +2958,7 @@ struct PlayerScreen: View {
             PLog.add(.player, "report stopped: no position seen, using start position")
         }
         PLog.add(.player, "report stopped ticks=\(ticks)")
+        client.noteLocalProgress(itemId: currentItem.Id, ticks: ticks)
         let itemId = currentItem.Id
         if let sid = box.playSessionId {
             client.reportStopped(itemId: itemId, positionTicks: ticks,

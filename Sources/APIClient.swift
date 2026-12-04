@@ -233,6 +233,70 @@ nonisolated enum ResolvedStreamCache {
     }
 }
 
+/// On-device copy of playback positions (his ask 2026-12-04
+/// 23:30, after a flaky-network night lost a session's
+/// progress server-side: the 23:20 Playing report took a 400
+/// and the 23:24 session's reports never landed at all).
+/// The player writes its position here on every progress tick
+/// and on stop — INDEPENDENT of whether the server report
+/// succeeds — and the fetch paths patch any item whose server
+/// position is BEHIND the local one, so a lost report costs
+/// nothing: display, resume rows and the next start position
+/// all use the furthest position this phone has actually
+/// reached. Rules: never patch a Played item (已观看⇒没进度),
+/// never move a position backwards, and intentional wipes
+/// (mark played / clear progress / remove from resume) clear
+/// the local entry too, so nothing resurrects.
+nonisolated enum LocalProgressStore {
+    private static let key = "local_progress_v1"
+    private static let lock = NSLock()
+    /// In-memory mirror of the persisted dictionary: list
+    /// fetches patch dozens of items per call, and re-reading
+    /// UserDefaults for every row would be wasteful. Every
+    /// mutation goes through save/clear, which keep the mirror
+    /// and the persisted copy in sync under the same lock.
+    private static var cache: [String: [Int64]]?
+
+    private static func loadLocked() -> [String: [Int64]] {
+        if let cache { return cache }
+        let loaded = (UserDefaults.standard.dictionary(forKey: key) as? [String: [Int64]]) ?? [:]
+        cache = loaded
+        return loaded
+    }
+
+    private static func storeKey(base: String, userId: String, itemId: String) -> String {
+        "\(base)|\(userId)|\(itemId)"
+    }
+
+    static func save(base: String, userId: String, itemId: String, ticks: Int64) {
+        guard ticks > 0, !base.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        var all = loadLocked()
+        all[storeKey(base: base, userId: userId, itemId: itemId)] =
+            [ticks, Int64(Date().timeIntervalSince1970 * 1000)]
+        // Keep the store bounded: newest 300 entries win.
+        if all.count > 300 {
+            let sorted = all.sorted { ($0.value.last ?? 0) > ($1.value.last ?? 0) }
+            all = Dictionary(uniqueKeysWithValues: sorted.prefix(300))
+        }
+        cache = all
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    static func ticks(base: String, userId: String, itemId: String) -> Int64? {
+        lock.lock(); defer { lock.unlock() }
+        return loadLocked()[storeKey(base: base, userId: userId, itemId: itemId)]?.first
+    }
+
+    static func clear(base: String, userId: String, itemId: String) {
+        lock.lock(); defer { lock.unlock() }
+        var all = loadLocked()
+        all[storeKey(base: base, userId: userId, itemId: itemId)] = nil
+        cache = all
+        UserDefaults.standard.set(all, forKey: key)
+    }
+}
+
 @MainActor
 final class EmbyClient: ObservableObject {
     @Published var server: String = UserDefaults.standard.string(forKey: "emby_server") ?? ""
@@ -582,6 +646,9 @@ final class EmbyClient: ObservableObject {
             throw NSError(domain: "EmbyPlayer", code: (resp as? HTTPURLResponse)?.statusCode ?? -1,
                           userInfo: [NSLocalizedDescriptionKey: "已看完标记失败"])
         }
+        // Marking played is an intentional wipe: the local
+        // progress copy must not resurrect the position.
+        if played { clearLocalProgress(itemId: itemId) }
     }
 
     /// Drop an item out of Continue Watching WITHOUT marking it
@@ -610,7 +677,7 @@ final class EmbyClient: ObservableObject {
             if (200..<300).contains(code) {
                 let stillListed = (try? await fetchResume(limit: 50))?.contains { $0.Id == itemId } ?? false
                 PLog.add(.player, "clearResume hideFromResume http=\(code) stillListed=\(stillListed)")
-                if !stillListed { return }
+                if !stillListed { clearLocalProgress(itemId: itemId); return }
             } else {
                 PLog.add(.player, "clearResume hideFromResume http=\(code)")
             }
@@ -637,7 +704,7 @@ final class EmbyClient: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "移出继续观看失败"])
         }
         PLog.add(.player, "clearResume \(itemId) userdata ok http=\(code)")
-        if await resumePosition(itemId: itemId) == 0 { return }
+        if await resumePosition(itemId: itemId) == 0 { clearLocalProgress(itemId: itemId); return }
         // Path 3 (his server kept the position through both writes
         // above — the verify line in the log proves it): marking
         // played zeroes the position server-side, and unmarking
@@ -647,6 +714,7 @@ final class EmbyClient: ObservableObject {
         try? await setPlayed(itemId: itemId, played: false)
         if await resumePosition(itemId: itemId) == 0 {
             PLog.add(.player, "clearResume \(itemId) played-toggle cleared it")
+            clearLocalProgress(itemId: itemId)
             return
         }
         PLog.error(.player, "clearResume \(itemId) STILL has position after all paths")
@@ -657,7 +725,7 @@ final class EmbyClient: ObservableObject {
     /// The resume position the server currently holds for an
     /// item, re-read fresh (clearResume's verification step).
     private func resumePosition(itemId: String) async -> Int64 {
-        let ticks = (try? await fetchItemDetail(id: itemId))?.UserData?.PlaybackPositionTicks ?? 0
+        let ticks = (try? await fetchItemDetail(id: itemId, patchLocal: false))?.UserData?.PlaybackPositionTicks ?? 0
         PLog.add(.player, "clearResume verify \(itemId) positionTicks=\(ticks)")
         return ticks
     }
@@ -686,6 +754,7 @@ final class EmbyClient: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "清除播放进度失败"])
         }
         PLog.add(.player, "clearProgress \(itemId) ok http=\(code)")
+        clearLocalProgress(itemId: itemId)
     }
 
     // MARK: - Library
@@ -708,6 +777,7 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .map { applyLocalProgress($0) }
     }
 
     /// 演员资料（他 2026-11-30 要求点演员头像看资料）：按名字取
@@ -755,6 +825,7 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .map { applyLocalProgress($0) }
     }
 
     /// Season-level CommunityRating straight from the server's own
@@ -775,11 +846,46 @@ final class EmbyClient: ObservableObject {
     }
 
     /// Full single-item detail: People (cast), Genres, rating, backdrop tags.
-    func fetchItemDetail(id: String) async throws -> EmbyItem {
+    func fetchItemDetail(id: String, patchLocal: Bool = true) async throws -> EmbyItem {
         let path = "/Users/\(userId)/Items/\(id)?Fields=Overview,People,Genres,MediaSources,RemoteTrailers&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
-        return try JSONDecoder().decode(EmbyItem.self, from: data)
+        let item = try JSONDecoder().decode(EmbyItem.self, from: data)
+        // patchLocal=false exists for clearResume's verification
+        // read: it must see the SERVER's position, not the
+        // local copy, or a successful wipe looks like a failure.
+        return patchLocal ? applyLocalProgress(item) : item
+    }
+
+    // MARK: - Local progress copy (see LocalProgressStore)
+
+    /// Record a position this phone has reached, whether or
+    /// not the matching server report lands.
+    func noteLocalProgress(itemId: String, ticks: Int64) {
+        LocalProgressStore.save(base: base, userId: userId, itemId: itemId, ticks: ticks)
+    }
+
+    func clearLocalProgress(itemId: String) {
+        LocalProgressStore.clear(base: base, userId: userId, itemId: itemId)
+    }
+
+    /// Patch an item with the local position when the local
+    /// copy is AHEAD of the server's. Played items are never
+    /// patched （已观看⇒没进度）, and a position never moves
+    /// backwards.
+    func applyLocalProgress(_ item: EmbyItem) -> EmbyItem {
+        guard item.UserData?.Played != true,
+              let local = LocalProgressStore.ticks(base: base, userId: userId, itemId: item.Id),
+              local > (item.UserData?.PlaybackPositionTicks ?? 0) else { return item }
+        var patched = item
+        if patched.UserData == nil {
+            patched.UserData = EmbyItem.ItemUserData(PlaybackPositionTicks: local, Played: nil,
+                                                    PlayedPercentage: nil, IsFavorite: nil,
+                                                    PlayCount: nil, LastPlayedDate: nil)
+        } else {
+            patched.UserData?.PlaybackPositionTicks = local
+        }
+        return patched
     }
 
     /// Full item with no Fields narrowing: some servers return
@@ -832,6 +938,7 @@ final class EmbyClient: ObservableObject {
         // 已观看就等于没进度，哪怕服务器还残留着位置）
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
             .filter { $0.UserData?.Played != true }
+            .map { applyLocalProgress($0) }
     }
 
     /// 首页「我的收藏」行（他 2026-12-03 要求新增）：服务器上标了
@@ -842,6 +949,7 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .map { applyLocalProgress($0) }
     }
 
     func fetchLatest(types: String, limit: Int = 20) async throws -> [EmbyItem] {
@@ -849,6 +957,7 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .map { applyLocalProgress($0) }
     }
 
     /// 首页轮播用：全库随机抽一批（他 2026-11-30 选「全库随机」方案，
@@ -867,6 +976,7 @@ final class EmbyClient: ObservableObject {
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
+            .map { applyLocalProgress($0) }
     }
 
     func fetchTopRated(limit: Int = 20) async throws -> [EmbyItem] {
@@ -1102,7 +1212,10 @@ final class EmbyClient: ObservableObject {
         guard let dict = UserDefaults.standard.dictionary(forKey: Self.pendingStoppedKey),
               let itemId = dict["itemId"] as? String,
               let ticks = (dict["ticks"] as? NSNumber)?.int64Value, ticks > 0 else { return }
-        let detail = try? await fetchItemDetail(id: itemId)
+        // Raw server state only: this reconciliation decides
+        // whether the SERVER needs healing, so the local copy
+        // must not masquerade as the server's position here.
+        let detail = try? await fetchItemDetail(id: itemId, patchLocal: false)
         if detail?.UserData?.Played == true {
             UserDefaults.standard.removeObject(forKey: Self.pendingStoppedKey)
             PLog.add(.player, "pending stopped report dropped (already played) item=\(itemId)")
