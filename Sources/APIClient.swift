@@ -845,7 +845,7 @@ final class EmbyClient: ObservableObject {
     }
 
     func fetchLatest(types: String, limit: Int = 20) async throws -> [EmbyItem] {
-        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=\(types)&SortBy=DateCreated&SortOrder=Descending&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=\(types)&SortBy=DateCreated&SortOrder=Descending&Limit=\(limit)&Fields=Overview,Genres,PremiereDate&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items
@@ -855,7 +855,7 @@ final class EmbyClient: ObservableObject {
     /// 每次打开 App 换一批，不再固定是最新入库那几部）。字段与
     /// fetchLatest 对齐，保证 HeroCell 取图需要的字段都在
     func fetchRandom(limit: Int = 12) async throws -> [EmbyItem] {
-        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=Random&Limit=\(limit)&Fields=Overview&EnableUserData=true"
+        let path = "/Users/\(userId)/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=Random&Limit=\(limit)&Fields=Overview,Genres,PremiereDate&EnableUserData=true"
         let req = makeRequest(path: path)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(ItemsResult.self, from: data).Items

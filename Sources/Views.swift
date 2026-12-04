@@ -696,20 +696,37 @@ struct HeroCell: View {
         }
     }
 
+    /// 上映时间，与详情页 premiereText 同格式（yyyy年M月d日，
+    /// 没日期退回年份）。他 2026-12-04 22:09 要求轮播图加上
+    /// 上映时间和类型：类型本来就在这行里（电影/剧集＋前两个
+    /// 题材），缺的是日期；为此 fetchRandom/fetchLatest 的
+    /// Fields 一并补了 Genres,PremiereDate，免得字段没拉回来
+    /// 这行永远缺料。
+    private var premiereText: String? {
+        guard let raw = item.PremiereDate, raw.count >= 10 else {
+            return item.ProductionYear.map(String.init)
+        }
+        let comps = raw.prefix(10).split(separator: "-")
+        guard comps.count == 3, let y = Int(comps[0]), let m = Int(comps[1]), let d = Int(comps[2]) else {
+            return item.ProductionYear.map(String.init)
+        }
+        return "\(y)年\(m)月\(d)日"
+    }
+
     private var metaLine: some View {
         var parts: [String] = [item.type == "Series" ? "剧集" : "电影"]
+        if let p = premiereText {
+            parts.append(p)
+        }
         if let genres = item.Genres {
             parts += genres.prefix(2)
         }
+        // 评分（★ x.x）他 2026-12-04 22:10 明确说不要，轮播
+        // 这行只留类型＋上映时间＋题材。
         return HStack(spacing: 6) {
             Text(parts.joined(separator: " · "))
                 .font(.subheadline).bold()
                 .foregroundColor(.white)
-            if let r = item.CommunityRating {
-                Text("★ \(String(format: "%.1f", r))")
-                    .font(.subheadline).bold()
-                    .foregroundColor(.white)
-            }
         }
     }
 }
@@ -834,7 +851,7 @@ struct WideCard: View {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
-                            Rectangle().fill(Color.red)
+                            Rectangle().fill(Color.white)
                                 .frame(width: geo.size.width * CGFloat(pct) / 100, height: 4)
                         }
                     }
@@ -1143,7 +1160,7 @@ struct PosterCell: View {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
-                            Rectangle().fill(Color.red)
+                            Rectangle().fill(Color.white)
                                 .frame(width: geo.size.width * CGFloat(pct) / 100, height: 4)
                         }
                     }
@@ -4354,7 +4371,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.110")
+                        Text("版本 2.111")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

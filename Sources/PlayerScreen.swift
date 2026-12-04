@@ -273,6 +273,32 @@ private enum SkipSegmentsCache {
     }
 }
 
+/// Mini equalizer for the now-playing badge (he picked it
+/// 2026-12-04 22:16: three little bars bouncing beside the
+/// text). Each bar runs its own repeating ease-in-out between
+/// its low and high height with a different period, so the
+/// trio never syncs into a mechanical up-down. Only the one
+/// playing row ever shows it, so the animation cost is nil.
+private struct PlayingBars: View {
+    @State private var on = false
+    private let ranges: [(low: CGFloat, high: CGFloat, period: Double)] = [
+        (3, 7, 0.34), (5, 8.5, 0.27), (2.5, 6, 0.41)
+    ]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 1.2) {
+            ForEach(0..<3, id: \.self) { i in
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 1.6, height: on ? ranges[i].high : ranges[i].low)
+                    .animation(.easeInOut(duration: ranges[i].period).repeatForever(autoreverses: true), value: on)
+            }
+        }
+        .frame(height: 8.5)
+        .onAppear { on = true }
+    }
+}
+
 struct PlayerScreen: View {
     @EnvironmentObject var client: EmbyClient
     @Environment(\.dismiss) private var dismiss
@@ -418,8 +444,6 @@ struct PlayerScreen: View {
     @State private var now = Date()
     @State private var batteryLevel: Float = -1
     @State private var netSpeedBps: Int64?
-    @State private var lastBytesRead: Int64?
-    @State private var speedSamples: [Int64] = []
 
     init(item: EmbyItem) {
         self.item = item
@@ -1991,7 +2015,7 @@ struct PlayerScreen: View {
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.18))
                                     .frame(height: 3)
-                                Capsule().fill(Color.red)
+                                Capsule().fill(Color.white)
                                     .frame(width: geo.size.width * CGFloat(pct) / 100,
                                            height: 3)
                             }
@@ -2032,20 +2056,23 @@ struct PlayerScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         // 图内右下角原来是时长徽章，他 2026-12-04 21:59 定：
         // 时长移除、让位给「播放中」——只有正在播的这集在右下
-        // 角挂红色「播放中」胶囊（沿用角标的 8 点字号与内边距，
+        // 角挂深色「播放中」胶囊（沿用角标的 8 点字号与内边距，
         // 不占行尾文字列的宽度）。已看百分比早在 2026-12-03
-        // 就改成简介下方一条红线，不在图里。
+        // 就改成简介下方一条白线，不在图里。
         .overlay(alignment: .bottomTrailing) {
             if isCurrent {
-                Text("播放中")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 1)
-                    .background(Color.red)
-                    .clipShape(Capsule())
-                    .padding(3)
+                HStack(spacing: 2.5) {
+                    PlayingBars()
+                    Text("播放中")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 1)
+                .background(Color.black.opacity(0.55))
+                .clipShape(Capsule())
+                .padding(3)
             }
         }
     }
@@ -2644,19 +2671,13 @@ struct PlayerScreen: View {
         now = Date()
         batteryLevel = UIDevice.current.batteryLevel
         applyScaleMode()
+        // The rate is computed in the player layer itself
+        // (10 s window over its own stream-pos samples); this
+        // view only formats it. UI-side differencing of the
+        // cumulative counter showed 0 on device while the
+        // counter advanced (2026-12-04 logs), so it is gone.
         if let info = coordinator.playerLayer?.player.dynamicInfo {
-            let bytes = Int64(info.bytesRead)
-            if let last = lastBytesRead, bytes >= last {
-                let delta = bytes - last
-                // stream-pos jumps on seeks: a seek re-bases the
-                // baseline instead of inflating one sample.
-                if delta <= 100_000_000 {
-                    speedSamples.append(delta)
-                    if speedSamples.count > 5 { speedSamples.removeFirst() }
-                    netSpeedBps = speedSamples.reduce(0, +) / Int64(speedSamples.count)
-                }
-            }
-            lastBytesRead = bytes
+            netSpeedBps = info.bytesPerSecond
         }
     }
 

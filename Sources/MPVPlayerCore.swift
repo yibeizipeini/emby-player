@@ -249,11 +249,16 @@ public final class MPVPlayerTrack: MPVSubtitleInfo {
 // MARK: - Dynamic info (network speed pill)
 
 public struct MPVDynamicInfo {
-    /// Cumulative bytes pulled from the stream (stream-pos;
-    /// see accumulateCacheBytes). The UI only differences it
-    /// once a second, which is exactly the smoothed download
-    /// speed it displays.
+    /// Cumulative bytes pulled from the stream (stream-pos).
     public var bytesRead: Int64
+    /// Download rate computed IN THE LAYER from its own
+    /// stream-pos samples (10 s window). The UI used to
+    /// difference bytesRead itself once a second and showed
+    /// 0 on device even while this counter advanced in the
+    /// very same sessions (logs 2026-12-04 22:20/22:24) — the
+    /// sampling now lives next to the counter it measures,
+    /// and the UI only formats the result.
+    public var bytesPerSecond: Int64
 }
 
 // MARK: - Dynamic range (measured from the playing stream)
@@ -376,7 +381,8 @@ public final class MPVPlayer {
 
     public var dynamicInfo: MPVDynamicInfo? {
         guard let layer else { return nil }
-        return MPVDynamicInfo(bytesRead: layer.currentBytesRead)
+        return MPVDynamicInfo(bytesRead: layer.currentBytesRead,
+                              bytesPerSecond: layer.currentBytesPerSecond)
     }
 
     /// Stream facts measured by mpv from the loaded file (media
@@ -1102,6 +1108,9 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     let viewController: MPVPlayerViewController
     private(set) var cachedTracks: [MPVPlayerTrack] = []
     private(set) var currentBytesRead: Int64 = 0
+    private(set) var currentBytesPerSecond: Int64 = 0
+    private var speedTimer: Timer?
+    private var speedRing: [(at: Date, pos: Int64)] = []
 
     private var fileLoaded = false
     private(set) var prefetchedURL: URL?
@@ -1110,8 +1119,6 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     private var cacheFlag = false
     private var endedFlag = false
     private var failedFlag = false
-    private var lastSpeedLogAt = Date.distantPast
-
     init(url: URL, options: MPVOptions, coordinator: MPVPlayerView.Coordinator) {
         self.url = url
         self.options = options
@@ -1125,6 +1132,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         viewController.delegate = self
         viewController.playUrl = url
         viewController.playStartTime = options.startPlayTime
+        startSpeedMeter()
     }
 
     /// Arm the next episode's preload: queue it on mpv's playlist
@@ -1173,6 +1181,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         cachedTracks = []
         coordinator?.subtitleModel.updateInfos([], selectedID: nil)
         state = .preparing
+        startSpeedMeter()
         viewController.loadFile(url, start: options.startPlayTime)
     }
 
@@ -1200,6 +1209,8 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
     }
 
     public func shutdown() {
+        speedTimer?.invalidate()
+        speedTimer = nil
         viewController.shutdown()
     }
 
@@ -1278,7 +1289,6 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
             }
             recomputeState()
         case "time-pos", "duration":
-            accumulateCacheBytes()
             // Delegate callbacks arrive on the main queue (the view
             // controller dispatches them there), so this stays
             // synchronous; the method itself is a nonisolated
@@ -1355,31 +1365,54 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
         }
     }
 
-    // MARK: Network byte counter
+    // MARK: Network speed meter
 
     /// Speed-pill source: "stream-pos", the raw byte position
     /// the stream reader has reached. With the demuxer cache on
     /// (our config), the reader runs ahead of playback, so this
-    /// is the download frontier and its per-second delta is the
-    /// throughput. Two earlier sources failed on device, both
-    /// proven by the 2026-12-04 22:03 log: the "cache-speed"
-    /// integral starved (speed reads 0 whenever the reader idles
-    /// between bursts), and demuxer-cache-state/total-bytes read
-    /// via getInt returned 0 in every single sample; both dead
-    /// sources were fully removed at his word the same night.
-    /// Once a second this logs the raw stream-pos, so the
-    /// pill's math can be audited against reality from any
-    /// uploaded log (his 2026-12-04 logging-first rule).
-    private func accumulateCacheBytes() {
+    /// is the download frontier. A 1 s timer IN THIS LAYER
+    /// samples it and computes a 10 s windowed rate; the UI
+    /// only formats the result. (The UI-side differencing this
+    /// replaces showed 0 on device in v2.109/v2.110 while the
+    /// counter itself advanced — 2026-12-04 22:20/22:24 logs —
+    /// so the sampling moved next to the counter.) Every tick
+    /// logs the raw stream-pos and the computed rate, so any
+    /// uploaded log audits the pill end to end (his
+    /// 2026-12-04 logging-first rule). A sample-to-sample jump
+    /// over 100 MB (or any step back) is a seek: the window
+    /// restarts from that sample instead of reporting a
+    /// phantom rate.
+    private func startSpeedMeter() {
+        speedTimer?.invalidate()
+        speedRing = []
+        currentBytesRead = 0
+        currentBytesPerSecond = 0
+        speedTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.speedMeterTick()
+        }
+    }
+
+    private func speedMeterTick() {
         let streamPos = viewController.getInt("stream-pos")
+        let now = Date()
         if streamPos > 0 {
             currentBytesRead = streamPos
+            if let last = speedRing.last {
+                let delta = streamPos - last.pos
+                if delta < 0 || delta > 100_000_000 {
+                    speedRing = []
+                }
+            }
+            speedRing.append((at: now, pos: streamPos))
+            speedRing = speedRing.filter { now.timeIntervalSince($0.at) <= 10 }
+            if let first = speedRing.first, let last = speedRing.last, speedRing.count >= 2 {
+                let span = last.at.timeIntervalSince(first.at)
+                if span >= 1.5 {
+                    currentBytesPerSecond = Int64(Double(last.pos - first.pos) / span)
+                }
+            }
         }
-        let now = Date()
-        if now.timeIntervalSince(lastSpeedLogAt) >= 1 {
-            lastSpeedLogAt = now
-            PLog.add(.player, "speed t=\(Int(viewController.getDouble("time-pos"))) streamPos=\(streamPos)")
-        }
+        PLog.add(.player, "speed t=\(Int(viewController.getDouble("time-pos"))) streamPos=\(streamPos) rate=\(currentBytesPerSecond)")
     }
 }
 
