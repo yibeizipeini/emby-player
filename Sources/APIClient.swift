@@ -277,7 +277,7 @@ nonisolated enum LocalProgressStore {
         // Keep the store bounded: newest 300 entries win.
         if all.count > 300 {
             let sorted = all.sorted { ($0.value.last ?? 0) > ($1.value.last ?? 0) }
-            all = Dictionary(uniqueKeysWithValues: sorted.prefix(300))
+            all = Dictionary(uniqueKeysWithValues: sorted.prefix(300).map { ($0.key, $0.value) })
         }
         cache = all
         UserDefaults.standard.set(all, forKey: key)
