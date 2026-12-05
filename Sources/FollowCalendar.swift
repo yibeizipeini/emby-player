@@ -125,6 +125,8 @@ struct FollowCalendarView: View {
     @State private var history: [PlayHistoryEntry] = []
     @State private var historyPlayItem: EmbyItem?
     @State private var chartDay: Int?
+    @State private var historyPeriod = 2
+    @State private var weekSelDay: Date?
     @State private var confirmClearHistory = false
 
     private let cal = Calendar(identifier: .gregorian)
@@ -440,26 +442,46 @@ struct FollowCalendarView: View {
     // MARK: history card
 
     private var historyCard: some View {
-        let month = PlayHistoryStore.thisMonthDailySeconds()
-        let today = cal.component(.day, from: Date())
-        let maxSec = max(month.values.max() ?? 0, 1)
-        let totalSec = month.values.reduce(0, +)
-        let monthEntries = history.filter {
-            cal.isDate(Date(timeIntervalSince1970: $0.playedAt), equalTo: Date(), toGranularity: .month)
+        // 日 / 周 / 月三档统计（他 2026-12-05 定的口径）：
+        // 当天记当天的观看时间、周记本周的、月记本月的
+        let now = Date()
+        let periodEntries: [PlayHistoryEntry]
+        switch historyPeriod {
+        case 0:
+            periodEntries = history.filter { cal.isDateInToday(Date(timeIntervalSince1970: $0.playedAt)) }
+        case 1:
+            periodEntries = history.filter { e in
+                weekDates.contains { cal.isDate(Date(timeIntervalSince1970: e.playedAt), inSameDayAs: $0) }
+            }
+        default:
+            periodEntries = history.filter { cal.isDate(Date(timeIntervalSince1970: $0.playedAt), equalTo: now, toGranularity: .month) }
         }
-        let movieCount = monthEntries.filter { $0.isMovie }.count
-        let epCount = monthEntries.count - movieCount
-        let dayEntries: [PlayHistoryEntry] = chartDay.map { d in
-            monthEntries.filter { cal.component(.day, from: Date(timeIntervalSince1970: $0.playedAt)) == d }
-        } ?? []
-        let shownEntries = chartDay != nil ? deduped(dayEntries) : Array(deduped(history).prefix(8))
+        let periodTotal = periodEntries.reduce(0.0) { $0 + $1.durationSec }
+        let periodMovies = periodEntries.filter { $0.isMovie }.count
+        let periodName = historyPeriod == 0 ? "今日" : (historyPeriod == 1 ? "本周" : "本月")
+        let listSource: [PlayHistoryEntry]
+        if historyPeriod == 2, let d = chartDay {
+            listSource = periodEntries.filter { cal.component(.day, from: Date(timeIntervalSince1970: $0.playedAt)) == d }
+        } else if historyPeriod == 1, let sel = weekSelDay {
+            listSource = periodEntries.filter { cal.isDate(Date(timeIntervalSince1970: $0.playedAt), inSameDayAs: sel) }
+        } else {
+            listSource = periodEntries
+        }
+        let shownEntries = historyPeriod == 2 && chartDay == nil
+            ? Array(deduped(listSource).prefix(8))
+            : deduped(listSource)
+        let month = PlayHistoryStore.thisMonthDailySeconds()
+        let todayD = cal.component(.day, from: now)
+        let monthMax = max(month.values.max() ?? 0, 1)
+        let weekDaily = weekDates.map { dailySeconds(on: $0) }
+        let weekMax = max(weekDaily.max() ?? 0, 1)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("观看历史")
                     .font(.headline)
                 Spacer()
-                if totalSec >= 60 {
-                    Text("本月 \(fmtDuration(totalSec))")
+                if periodTotal >= 60 {
+                    Text("\(periodName) \(fmtDuration(periodTotal))")
                         .font(.caption)
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
                 }
@@ -469,8 +491,15 @@ struct FollowCalendarView: View {
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
                 }
             }
-            if !monthEntries.isEmpty {
-                Text("本月 \(movieCount) 部电影 · \(epCount) 集剧集")
+            Picker("", selection: $historyPeriod) {
+                Text("日").tag(0)
+                Text("周").tag(1)
+                Text("月").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if !periodEntries.isEmpty {
+                Text("\(periodName) \(periodMovies) 部电影 · \(periodEntries.count - periodMovies) 集剧集")
                     .font(.caption)
                     .foregroundColor(Color(UIColor.label).opacity(0.55))
             }
@@ -481,57 +510,108 @@ struct FollowCalendarView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
             } else {
-                // 本月热力格（他 2026-12-05 说不要柱子）：按真实
-                // 星期对齐（第一天前补空位），格子里带日期数字，
-                // 颜色深浅 = 那天播放时长；点一天，下面的列表
-                // 只列那天的记录，再点同一天恢复
-                VStack(spacing: 5) {
-                    HStack(spacing: 5) {
-                        ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, w in
-                            Text(w)
-                                .font(.system(size: 9))
-                                .foregroundColor(Color(UIColor.label).opacity(0.45))
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7), spacing: 5) {
-                        ForEach(0..<firstDayOffset, id: \.self) { _ in
-                            Color.clear.aspectRatio(1, contentMode: .fit)
-                        }
-                        ForEach(1...daysInThisMonth, id: \.self) { d in
-                            let sec = month[d] ?? 0
-                            let future = d > today
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 5)
-                                    .fill(heatColor(sec: sec, maxSec: maxSec, future: future))
-                                Text("\(d)")
-                                    .font(.system(size: 10, weight: sec > 0 ? .bold : .regular))
-                                    .foregroundColor(heatTextColor(sec: sec, maxSec: maxSec, future: future))
+                if historyPeriod == 1 {
+                    // 本周七天格：深浅 = 那天观看时长，点一天只列那天
+                    VStack(spacing: 5) {
+                        HStack(spacing: 5) {
+                            ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, w in
+                                Text(w)
+                                    .font(.system(size: 9))
+                                    .foregroundColor(Color(UIColor.label).opacity(0.45))
+                                    .frame(maxWidth: .infinity)
                             }
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay {
-                                if chartDay == d {
+                        }
+                        HStack(spacing: 5) {
+                            ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, date in
+                                let sec = weekDaily[idx]
+                                let future = date > now
+                                ZStack {
                                     RoundedRectangle(cornerRadius: 5)
-                                        .stroke(Color.accentColor, lineWidth: 1.6)
+                                        .fill(heatColor(sec: sec, maxSec: weekMax, future: future))
+                                    Text("\(cal.component(.day, from: date))")
+                                        .font(.system(size: 10, weight: sec > 0 ? .bold : .regular))
+                                        .foregroundColor(heatTextColor(sec: sec, maxSec: weekMax, future: future))
+                                }
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    if let sel = weekSelDay, cal.isDate(sel, inSameDayAs: date) {
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .stroke(Color.accentColor, lineWidth: 1.6)
+                                    }
+                                }
+                                .onTapGesture {
+                                    if let sel = weekSelDay, cal.isDate(sel, inSameDayAs: date) {
+                                        weekSelDay = nil
+                                    } else {
+                                        weekSelDay = date
+                                    }
                                 }
                             }
-                            .onTapGesture { chartDay = (chartDay == d) ? nil : d }
+                        }
+                    }
+                    if let sel = weekSelDay {
+                        HStack(spacing: 8) {
+                            Text("\(cal.component(.month, from: sel))月\(cal.component(.day, from: sel))日 · 观看 \(fmtDuration(dailySeconds(on: sel))) · 共\(shownEntries.count)条")
+                                .font(.caption).bold()
+                                .foregroundColor(Color.accentColor)
+                            Spacer()
+                            Button("看全部") { weekSelDay = nil }
+                                .font(.caption)
+                                .foregroundColor(Color(UIColor.label).opacity(0.55))
                         }
                     }
                 }
-                if let d = chartDay {
-                    HStack(spacing: 8) {
-                        Text("\(cal.component(.month, from: Date()))月\(d)日 · 观看 \(fmtDuration(month[d] ?? 0)) · 共\(shownEntries.count)条")
-                            .font(.caption).bold()
-                            .foregroundColor(Color.accentColor)
-                        Spacer()
-                        Button("看全部") { chartDay = nil }
-                            .font(.caption)
-                            .foregroundColor(Color(UIColor.label).opacity(0.55))
+                if historyPeriod == 2 {
+                    // 本月热力格（他说不要柱子）：按真实星期对齐、
+                    // 格内带日期数字，点一天只列那天
+                    VStack(spacing: 5) {
+                        HStack(spacing: 5) {
+                            ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, w in
+                                Text(w)
+                                    .font(.system(size: 9))
+                                    .foregroundColor(Color(UIColor.label).opacity(0.45))
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7), spacing: 5) {
+                            ForEach(0..<firstDayOffset, id: \.self) { _ in
+                                Color.clear.aspectRatio(1, contentMode: .fit)
+                            }
+                            ForEach(1...daysInThisMonth, id: \.self) { d in
+                                let sec = month[d] ?? 0
+                                let future = d > todayD
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .fill(heatColor(sec: sec, maxSec: monthMax, future: future))
+                                    Text("\(d)")
+                                        .font(.system(size: 10, weight: sec > 0 ? .bold : .regular))
+                                        .foregroundColor(heatTextColor(sec: sec, maxSec: monthMax, future: future))
+                                }
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    if chartDay == d {
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .stroke(Color.accentColor, lineWidth: 1.6)
+                                    }
+                                }
+                                .onTapGesture { chartDay = (chartDay == d) ? nil : d }
+                            }
+                        }
+                    }
+                    if let d = chartDay {
+                        HStack(spacing: 8) {
+                            Text("\(cal.component(.month, from: now))月\(d)日 · 观看 \(fmtDuration(month[d] ?? 0)) · 共\(shownEntries.count)条")
+                                .font(.caption).bold()
+                                .foregroundColor(Color.accentColor)
+                            Spacer()
+                            Button("看全部") { chartDay = nil }
+                                .font(.caption)
+                                .foregroundColor(Color(UIColor.label).opacity(0.55))
+                        }
                     }
                 }
                 if shownEntries.isEmpty {
-                    Text("这天没有观看记录")
+                    Text((chartDay != nil || weekSelDay != nil) ? "这天没有观看记录" : "\(periodName)没有观看记录")
                         .font(.caption)
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
                         .padding(.vertical, 6)
@@ -547,6 +627,23 @@ struct FollowCalendarView: View {
         }
         .padding(14)
         .glassCard(cornerRadius: 20)
+        .onChange(of: historyPeriod) { _, _ in
+            chartDay = nil
+            weekSelDay = nil
+        }
+    }
+
+    /// This week's dates, Sunday first (matches the calendar strip).
+    private var weekDates: [Date] {
+        let now = Date()
+        let wd = cal.component(.weekday, from: now)
+        guard let sunday = cal.date(byAdding: .day, value: -(wd - 1), to: cal.startOfDay(for: now)) else { return [] }
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: sunday) }
+    }
+
+    private func dailySeconds(on date: Date) -> Double {
+        history.filter { cal.isDate(Date(timeIntervalSince1970: $0.playedAt), inSameDayAs: date) }
+            .reduce(0) { $0 + $1.durationSec }
     }
 
     /// Same item played several times shows once (his
@@ -576,6 +673,11 @@ struct FollowCalendarView: View {
         return cal.component(.weekday, from: first) - 1
     }
 
+    private func durationText(_ sec: Double) -> String {
+        if sec < 60 { return "\(Int(sec.rounded()))秒" }
+        return fmtDuration(sec)
+    }
+
     private func heatTextColor(sec: Double, maxSec: Double, future: Bool) -> Color {
         if future { return Color(UIColor.label).opacity(0.25) }
         if sec <= 0 { return Color(UIColor.label).opacity(0.4) }
@@ -601,9 +703,9 @@ struct FollowCalendarView: View {
             }
         } label: {
             HStack(spacing: 10) {
-                // 左边该集海报（他 2026-12-05 定的）；电影/剧集的
-                // 颜色区分收成海报左下角的小徽标，没图时回退到
-                // 原来的彩色图标块
+                // 左边该集海报（他 2026-12-05 定的）；角标他点选
+                // 去掉（「海报去掉」那条是他回复错了，不管）；
+                // 没图时回退到彩色图标块
                 CachedAsyncImage(url: e.poster.flatMap { URL(string: $0) }) { img in
                     img.resizable().scaledToFill()
                 } placeholder: {
@@ -617,14 +719,6 @@ struct FollowCalendarView: View {
                 }
                 .frame(width: 46, height: 68)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(alignment: .bottomLeading) {
-                    Image(systemName: e.isMovie ? "film" : "tv")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 16, height: 16)
-                        .background(e.isMovie ? Color.orange : Color.blue, in: RoundedRectangle(cornerRadius: 4))
-                        .padding(3)
-                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(e.title)
                         .font(.subheadline).bold()
@@ -638,14 +732,24 @@ struct FollowCalendarView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
+                    // 右边主位给统计出来的观看时长（他 2026-12-05
+                    // 定的），播放时刻退成下面的小字；短于 1 分钟
+                    // 的按秒显示，不再藏掉
+                    if e.durationSec >= 1 {
+                        Text(durationText(e.durationSec))
+                            .font(.subheadline).bold()
+                            .foregroundColor(Color(UIColor.label).opacity(0.85))
+                    }
                     Text(historyTimeText(e.playedAt))
                         .font(.caption2)
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
-                    if e.durationSec >= 60 {
-                        Text(fmtDuration(e.durationSec))
-                            .font(.caption2)
-                            .foregroundColor(Color(UIColor.label).opacity(0.55))
-                    }
+                    // 电影/剧集分类放时间这列（他 2026-12-05 定的）
+                    Text(e.isMovie ? "电影" : "剧集")
+                        .font(.caption2).bold()
+                        .foregroundColor(Color(UIColor.label).opacity(0.7))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(UIColor.label).opacity(0.13), in: Capsule())
                 }
             }
             .padding(.vertical, 6)

@@ -171,8 +171,13 @@ struct FloatingTabBar: View {
             onTab(tab)
         } label: {
             VStack(spacing: 2) {
+                // 四个系统图标的字形盒高低不一（house 显高、
+                // stack 显低），直接堆会看着没对齐（他
+                // 2026-12-05 截图指的）：图标统一放进等高盒子
+                // 居中，四列再等宽分布
                 Image(systemName: icon)
                     .font(.system(size: 21, weight: .semibold))
+                    .frame(height: 24)
                 Text(title)
                     .font(.caption2)
                     .fontWeight(active ? .bold : .regular)
