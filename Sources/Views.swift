@@ -196,6 +196,11 @@ enum HomeGridRoute: Hashable {
 
 struct HomeView: View {
     @EnvironmentObject var client: EmbyClient
+    // 自绘悬浮底栏的接线（MainTabView 持有状态）：当前标签、
+    // 切标签、打开搜索。
+    var tabSelection: AppTab = .home
+    var onTab: (AppTab) -> Void = { _ in }
+    var onSearch: () -> Void = {}
     @State private var resume: [EmbyItem] = []
     @State private var favorites: [EmbyItem] = []
     @State private var localFavorites: [LocalWorkMark] = []
@@ -255,6 +260,7 @@ struct HomeView: View {
                 homeScroll
                     .ignoresSafeArea(edges: heroSlides.isEmpty && !heroLoading ? [] : .top)
             }
+            .floatingTabBar(selection: tabSelection, onTab: onTab, onSearch: onSearch)
             .navigationDestination(for: EmbyItem.self) { item in
                 ItemDestination(item: item)
             }
@@ -4548,7 +4554,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.120")
+                        Text("版本 2.121")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

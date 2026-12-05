@@ -119,27 +119,117 @@ struct RootView: View {
     }
 }
 
-struct MainTabView: View {
+enum AppTab { case home, library, calendar, settings }
+
+/// Floating bottom bar (his 2026-12-05 reference screenshot):
+/// the system Tab(role: .search) rendered Search as a fifth tab
+/// INSIDE the capsule on his phone, not as the separate round
+/// button he wants. So the bar is hand-rolled: a glass capsule
+/// with four tabs (首页 / 资源库 / 日历 / 设置) and, separated
+/// by a gap, a round glass search button at the right edge.
+/// The bar is attached to each tab's ROOT view via a bottom
+/// safe-area inset, so pushed pages cover it exactly like the
+/// system tab bar (no bar floating over detail pages).
+struct FloatingTabBar: View {
+    var selection: AppTab
+    var onTab: (AppTab) -> Void
+    var onSearch: () -> Void
+
     var body: some View {
-        // iOS 26 Tab API (his 2026-12-05 layout): four regular
-        // tabs — 首页 / 资源库 / 日历 / 设置 — and Search leaves
-        // the tab row for the system's separate search button at
-        // the trailing edge of the tab bar (Tab role .search).
-        TabView {
-            Tab("首页", systemImage: "house.fill") {
-                HomeView()
+        HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 0) {
+                barButton(tab: .home, title: "首页", icon: "house.fill")
+                barButton(tab: .library, title: "资源库", icon: "rectangle.stack.fill")
+                barButton(tab: .calendar, title: "日历", icon: "calendar")
+                barButton(tab: .settings, title: "设置", icon: "gearshape.fill")
             }
-            Tab("资源库", systemImage: "rectangle.stack.fill") {
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: Capsule())
+            Button {
+                onSearch()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundColor(Color(UIColor.label))
+                    .frame(width: 56, height: 56)
+                    .glassEffect(.regular, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+    }
+
+    private func barButton(tab: AppTab, title: String, icon: String) -> some View {
+        let active = selection == tab
+        return Button {
+            onTab(tab)
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: .semibold))
+                Text(title)
+                    .font(.caption2)
+                    .fontWeight(active ? .bold : .regular)
+            }
+            .foregroundColor(active ? Color.accentColor : Color(UIColor.label).opacity(0.75))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension View {
+    func floatingTabBar(selection: AppTab,
+                        onTab: @escaping (AppTab) -> Void,
+                        onSearch: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            FloatingTabBar(selection: selection, onTab: onTab, onSearch: onSearch)
+        }
+    }
+}
+
+struct MainTabView: View {
+    @State private var selection: AppTab = .home
+    @State private var visited: Set<AppTab> = [.home]
+    @State private var showSearch = false
+
+    private func pick(_ tab: AppTab) {
+        selection = tab
+        visited.insert(tab)
+    }
+
+    var body: some View {
+        ZStack {
+            if visited.contains(.home) {
+                HomeView(tabSelection: selection,
+                         onTab: { pick($0) },
+                         onSearch: { showSearch = true })
+                    .opacity(selection == .home ? 1 : 0)
+                    .allowsHitTesting(selection == .home)
+            }
+            if visited.contains(.library) {
                 NavigationStack {
                     AccountView()
+                        .floatingTabBar(selection: selection,
+                                        onTab: { pick($0) },
+                                        onSearch: { showSearch = true })
                         .navigationDestination(for: EmbyItem.self) { item in
                             ItemDestination(item: item)
                         }
                 }
+                .opacity(selection == .library ? 1 : 0)
+                .allowsHitTesting(selection == .library)
             }
-            Tab("日历", systemImage: "calendar") {
+            if visited.contains(.calendar) {
                 NavigationStack {
                     FollowCalendarView()
+                        .floatingTabBar(selection: selection,
+                                        onTab: { pick($0) },
+                                        onSearch: { showSearch = true })
                         .navigationDestination(for: EmbyItem.self) { item in
                             ItemDestination(item: item)
                         }
@@ -147,22 +237,37 @@ struct MainTabView: View {
                             DetailView(tmdbWork: work)
                         }
                 }
+                .opacity(selection == .calendar ? 1 : 0)
+                .allowsHitTesting(selection == .calendar)
             }
-            Tab("设置", systemImage: "gearshape.fill") {
+            if visited.contains(.settings) {
                 NavigationStack {
                     SettingsView()
+                        .floatingTabBar(selection: selection,
+                                        onTab: { pick($0) },
+                                        onSearch: { showSearch = true })
                 }
+                .opacity(selection == .settings ? 1 : 0)
+                .allowsHitTesting(selection == .settings)
             }
-            Tab(role: .search) {
-                NavigationStack {
-                    SearchView()
-                        .navigationDestination(for: EmbyItem.self) { item in
-                            ItemDestination(item: item)
+        }
+        .fullScreenCover(isPresented: $showSearch) {
+            NavigationStack {
+                SearchView()
+                    .navigationDestination(for: EmbyItem.self) { item in
+                        ItemDestination(item: item)
+                    }
+                    .navigationDestination(for: TMDBWork.self) { work in
+                        DetailView(tmdbWork: work)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { showSearch = false } label: {
+                                Image(systemName: "xmark")
+                                    .font(.body.bold())
+                            }
                         }
-                        .navigationDestination(for: TMDBWork.self) { work in
-                            DetailView(tmdbWork: work)
-                        }
-                }
+                    }
             }
         }
     }

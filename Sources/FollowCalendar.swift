@@ -127,9 +127,13 @@ struct FollowCalendarView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 60)
                     } else {
-                        monthHeader
-                        weekdayHeader
-                        monthGrid
+                        VStack(spacing: 10) {
+                            monthHeader
+                            weekdayHeader
+                            monthGrid
+                        }
+                        .padding(12)
+                        .glassCard(cornerRadius: 20)
                         dayList
                     }
                 }
@@ -146,14 +150,31 @@ struct FollowCalendarView: View {
         HStack {
             Button { shiftMonth(-1) } label: {
                 Image(systemName: "chevron.left").font(.body.bold())
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: Circle())
             }
             .buttonStyle(.plain)
             Spacer()
             Text(monthTitle)
-                .font(.headline)
+                .font(.title3).bold()
             Spacer()
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    monthCursor = Date()
+                    selectedKey = todayKey
+                }
+            } label: {
+                Text("今天")
+                    .font(.subheadline).bold()
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .glassEffect(.regular, in: Capsule())
+            }
+            .buttonStyle(.plain)
             Button { shiftMonth(1) } label: {
                 Image(systemName: "chevron.right").font(.body.bold())
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: Circle())
             }
             .buttonStyle(.plain)
         }
@@ -162,10 +183,10 @@ struct FollowCalendarView: View {
 
     private var weekdayHeader: some View {
         HStack(spacing: 2) {
-            ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { d in
+            ForEach(Array(["一", "二", "三", "四", "五", "六", "日"].enumerated()), id: \.offset) { idx, d in
                 Text(d)
                     .font(.caption).bold()
-                    .foregroundColor(Color(UIColor.label).opacity(0.5))
+                    .foregroundColor(idx >= 5 ? Color.orange.opacity(0.9) : Color(UIColor.label).opacity(0.5))
                     .frame(maxWidth: .infinity)
             }
         }
@@ -183,15 +204,24 @@ struct FollowCalendarView: View {
         }
     }
 
+    /// Stable per-series colour so different shows read apart
+    /// on the grid (dot + episode capsule share the tint).
+    private func seriesColor(_ title: String) -> Color {
+        var h = 0
+        for u in title.unicodeScalars { h = (h &* 31 &+ Int(u.value)) & 0xFFFFFF }
+        return Color(hue: Double(h % 360) / 360.0, saturation: 0.55, brightness: 0.75)
+    }
+
     private func dayCell(_ date: Date) -> some View {
         let key = dayKey(date)
         let eps = dayMap[key] ?? []
         let isToday = cal.isDateInToday(date)
         let selected = key == selectedKey
+        let shows = Array(Set(eps.map { $0.seriesTitle })).sorted()
         return Button {
             selectedKey = key
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: 3) {
                 Text("\(cal.component(.day, from: date))")
                     .font(.subheadline).bold()
                     .foregroundColor(selected ? .white : Color(UIColor.label))
@@ -205,23 +235,34 @@ struct FollowCalendarView: View {
                     }
                 if let first = eps.first {
                     Text("第\(first.episode)集")
-                        .font(.system(size: 8))
+                        .font(.system(size: 8, weight: .bold))
                         .lineLimit(1)
-                        .foregroundColor(selected ? .white : Color(UIColor.label).opacity(0.6))
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 4, height: 4)
-                        .opacity(eps.count > 1 ? 1 : 0)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(seriesColor(first.seriesTitle), in: Capsule())
+                    HStack(spacing: 3) {
+                        ForEach(shows.prefix(3), id: \.self) { s in
+                            Circle()
+                                .fill(seriesColor(s))
+                                .frame(width: 4, height: 4)
+                        }
+                    }
+                    .frame(height: 4)
+                    .opacity(shows.count > 1 ? 1 : 0)
                 } else {
-                    Spacer().frame(height: 4)
+                    Spacer().frame(height: 12)
                 }
             }
-            .frame(height: 56)
+            .frame(height: 58)
             .frame(maxWidth: .infinity)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.accentColor.opacity(0.25))
+                        .fill(Color.accentColor.opacity(0.22))
+                } else if !eps.isEmpty {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color(UIColor.label).opacity(0.045))
                 }
             }
             .contentShape(Rectangle())
@@ -276,7 +317,10 @@ struct FollowCalendarView: View {
                     .lineLimit(1)
                 Text(aired ? "已更新" : "待更新")
                     .font(.caption2).bold()
-                    .foregroundColor(aired ? .green : .orange)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(aired ? Color.green : Color.orange, in: Capsule())
             }
             Spacer()
             Image(systemName: "chevron.right")
@@ -372,7 +416,7 @@ struct FollowCalendarView: View {
         let out = DateFormatter()
         out.calendar = cal
         out.locale = Locale(identifier: "zh_CN")
-        out.dateFormat = "M月d日"
+        out.dateFormat = "M月d日 EEEE"
         return out.string(from: d)
     }
 
@@ -395,7 +439,7 @@ struct FollowCalendarView: View {
 
     private func shiftMonth(_ delta: Int) {
         if let d = cal.date(byAdding: .month, value: delta, to: monthCursor) {
-            monthCursor = d
+            withAnimation(.easeInOut(duration: 0.2)) { monthCursor = d }
         }
     }
 }
