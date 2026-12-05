@@ -140,10 +140,13 @@ struct FloatingTabBar: View {
             HStack(spacing: 0) {
                 barButton(tab: .home, title: "首页", icon: "house.fill")
                 barButton(tab: .library, title: "资源库", icon: "rectangle.stack.fill")
-                barButton(tab: .calendar, title: "日历", icon: "calendar")
+                barButton(tab: .calendar, title: "追剧日历", icon: "calendar")
                 barButton(tab: .settings, title: "设置", icon: "gearshape.fill")
             }
-            .padding(.vertical, 8)
+            // Same fixed height as the search circle (56) so the
+            // capsule and the round button read as one set (his
+            // 2026-12-05 note: sizes didn't match).
+            .frame(height: 56)
             .glassEffect(.regular, in: Capsule())
             Button {
                 onSearch()

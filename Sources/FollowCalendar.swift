@@ -4,10 +4,12 @@ import SwiftUI
 //
 // He adds a series from its detail page (calendar button beside
 // the favourite heart); the followed list lives on this device.
-// The 日历 tab renders a month grid: days with a broadcast get a
-// marker naming the episode; tapping a day lists that day's
-// episodes below. Air dates come from TMDB (seasons/episodes),
-// cached on device for 12 h per series.
+// Layout (his 2026-12-05 pick, direction 3): a slim month grid
+// on top for orientation/jumping, and the real content below —
+// a feed of big cards grouped by day, upcoming days first
+// (nearest first), then past days (most recent first). Air
+// dates come from TMDB (seasons/episodes), cached on device
+// for 12 h per series.
 
 struct FollowEntry: Codable, Hashable, Identifiable {
     var tmdbId: Int
@@ -118,33 +120,46 @@ struct FollowCalendarView: View {
     var body: some View {
         ZStack {
             AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if entries.isEmpty && !loading {
-                        Text("暂无追剧")
-                            .font(.subheadline)
-                            .foregroundColor(Color(UIColor.label).opacity(0.55))
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
-                    } else {
-                        VStack(spacing: 10) {
-                            monthHeader
-                            weekdayHeader
-                            monthGrid
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if entries.isEmpty && !loading {
+                            Text("暂无追剧")
+                                .font(.subheadline)
+                                .foregroundColor(Color(UIColor.label).opacity(0.55))
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 60)
+                        } else {
+                            VStack(spacing: 10) {
+                                monthHeader
+                                weekdayHeader
+                                monthGrid { key in
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        proxy.scrollTo(key, anchor: .top)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .glassCard(cornerRadius: 20)
+                            feedList
                         }
-                        .padding(12)
-                        .glassCard(cornerRadius: 20)
-                        dayList
                     }
+                    .padding()
                 }
-                .padding()
             }
         }
         .navigationTitle("追剧日历")
         .task { await load() }
+        // The tab bar keeps visited tabs alive (opacity), so
+        // .task/.onAppear don't refire on tab switches; the
+        // detail page's follow toggle posts .userDataDidChange,
+        // which is the reliable "list changed" signal here.
+        .onReceive(NotificationCenter.default.publisher(for: .userDataDidChange)) { _ in
+            Task { await load() }
+        }
     }
 
-    // MARK: header / grid
+    // MARK: slim month grid
 
     private var monthHeader: some View {
         HStack {
@@ -192,27 +207,26 @@ struct FollowCalendarView: View {
         }
     }
 
-    private var monthGrid: some View {
+    private func monthGrid(onDayTap: @escaping (String) -> Void) -> some View {
         LazyVGrid(columns: columns, spacing: 2) {
             ForEach(Array(monthCells.enumerated()), id: \.offset) { _, cell in
                 if let date = cell {
-                    dayCell(date)
+                    dayCell(date, onDayTap: onDayTap)
                 } else {
-                    Color.clear.frame(height: 56)
+                    Color.clear.frame(height: 44)
                 }
             }
         }
     }
 
-    /// Stable per-series colour so different shows read apart
-    /// on the grid (dot + episode capsule share the tint).
+    /// Stable per-series colour for the day dots.
     private func seriesColor(_ title: String) -> Color {
         var h = 0
         for u in title.unicodeScalars { h = (h &* 31 &+ Int(u.value)) & 0xFFFFFF }
         return Color(hue: Double(h % 360) / 360.0, saturation: 0.55, brightness: 0.75)
     }
 
-    private func dayCell(_ date: Date) -> some View {
+    private func dayCell(_ date: Date, onDayTap: @escaping (String) -> Void) -> some View {
         let key = dayKey(date)
         let eps = dayMap[key] ?? []
         let isToday = cal.isDateInToday(date)
@@ -220,6 +234,7 @@ struct FollowCalendarView: View {
         let shows = Array(Set(eps.map { $0.seriesTitle })).sorted()
         return Button {
             selectedKey = key
+            if !eps.isEmpty { onDayTap(key) }
         } label: {
             VStack(spacing: 3) {
                 Text("\(cal.component(.day, from: date))")
@@ -233,36 +248,22 @@ struct FollowCalendarView: View {
                             Circle().stroke(Color.accentColor, lineWidth: 1.5)
                         }
                     }
-                if let first = eps.first {
-                    Text("第\(first.episode)集")
-                        .font(.system(size: 8, weight: .bold))
-                        .lineLimit(1)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1.5)
-                        .background(seriesColor(first.seriesTitle), in: Capsule())
-                    HStack(spacing: 3) {
-                        ForEach(shows.prefix(3), id: \.self) { s in
-                            Circle()
-                                .fill(seriesColor(s))
-                                .frame(width: 4, height: 4)
-                        }
+                HStack(spacing: 3) {
+                    ForEach(shows.prefix(3), id: \.self) { s in
+                        Circle()
+                            .fill(seriesColor(s))
+                            .frame(width: 4, height: 4)
                     }
-                    .frame(height: 4)
-                    .opacity(shows.count > 1 ? 1 : 0)
-                } else {
-                    Spacer().frame(height: 12)
                 }
+                .frame(height: 4)
+                .opacity(shows.isEmpty ? 0 : 1)
             }
-            .frame(height: 58)
+            .frame(height: 44)
             .frame(maxWidth: .infinity)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: 9)
                         .fill(Color.accentColor.opacity(0.22))
-                } else if !eps.isEmpty {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color(UIColor.label).opacity(0.045))
                 }
             }
             .contentShape(Rectangle())
@@ -270,33 +271,53 @@ struct FollowCalendarView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: selected day list
+    // MARK: feed
 
-    private var dayList: some View {
-        let eps = dayMap[selectedKey] ?? []
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(selectedTitle)
-                .font(.subheadline).bold()
-                .foregroundColor(Color(UIColor.label).opacity(0.55))
-                .padding(.leading, 4)
-            if eps.isEmpty {
-                Text("无更新")
+    /// Day groups in feed order: upcoming (nearest first), then
+    /// past (most recent first).
+    private var feedGroups: [(key: String, eps: [CalEpisode])] {
+        let upcoming = dayMap.keys.filter { $0 >= todayKey }.sorted()
+        let past = dayMap.keys.filter { $0 < todayKey }.sorted(by: >)
+        return (upcoming + past).map { k in
+            (key: k, eps: (dayMap[k] ?? []).sorted { $0.seriesTitle < $1.seriesTitle })
+        }
+    }
+
+    private var feedList: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if feedGroups.isEmpty && !loading {
+                Text("暂无排期")
                     .font(.subheadline)
                     .foregroundColor(Color(UIColor.label).opacity(0.55))
                     .padding(.leading, 4)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(eps.enumerated()), id: \.element.id) { idx, ep in
-                        if idx > 0 { Divider().padding(.leading, 76) }
-                        dayRow(ep)
+            }
+            ForEach(feedGroups, id: \.key) { group in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text(dayTitle(group.key))
+                            .font(.headline)
+                        if group.key == todayKey {
+                            Text("今天")
+                                .font(.caption2).bold()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                    }
+                    .padding(.leading, 4)
+                    VStack(spacing: 10) {
+                        ForEach(group.eps) { ep in
+                            feedCard(ep)
+                        }
                     }
                 }
-                .glassCard(cornerRadius: 16)
+                .id(group.key)
             }
         }
     }
 
-    private func dayRow(_ ep: CalEpisode) -> some View {
+    private func feedCard(_ ep: CalEpisode) -> some View {
         let entry = entries.first { $0.tmdbId == ep.tmdbId }
         let aired = ep.airDate <= todayKey
         let content = HStack(spacing: 12) {
@@ -305,16 +326,21 @@ struct FollowCalendarView: View {
             } placeholder: {
                 Color(UIColor.label).opacity(0.08)
             }
-            .frame(width: 52, height: 74)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 4) {
+            .frame(width: 64, height: 96)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 5) {
                 Text(ep.seriesTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text("第\(ep.season)季第\(ep.episode)集")
                     .font(.subheadline).bold()
-                    .lineLimit(1)
-                Text("第\(ep.season)季第\(ep.episode)集" + (ep.name.map { " · \($0)" } ?? ""))
-                    .font(.caption)
-                    .foregroundColor(Color(UIColor.label).opacity(0.6))
-                    .lineLimit(1)
+                    .foregroundColor(Color(UIColor.label).opacity(0.8))
+                if let name = ep.name, !name.isEmpty {
+                    Text(name)
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.55))
+                        .lineLimit(1)
+                }
                 Text(aired ? "已更新" : "待更新")
                     .font(.caption2).bold()
                     .foregroundColor(.white)
@@ -327,7 +353,7 @@ struct FollowCalendarView: View {
                 .font(.footnote).bold()
                 .foregroundColor(Color(UIColor.label).opacity(0.35))
         }
-        .padding(12)
+        .padding(10)
         .contentShape(Rectangle())
         return Group {
             if let entry, let embyId = entry.embyId, let item = itemsById[embyId] {
@@ -340,6 +366,7 @@ struct FollowCalendarView: View {
                 content
             }
         }
+        .glassCard(cornerRadius: 16)
     }
 
     // MARK: data
@@ -368,6 +395,19 @@ struct FollowCalendarView: View {
         }
         dayMap = map
         loading = false
+        // If this month has no episode at all (e.g. the followed
+        // show already finished, or starts later), jump the grid
+        // to the most relevant month instead of a blank one: the
+        // next upcoming episode's month, else the latest
+        // episode's month.
+        let monthPrefix = String(todayKey.prefix(7))
+        if !map.keys.contains(where: { $0.hasPrefix(monthPrefix) }) {
+            let keys = map.keys.sorted()
+            let target = keys.first(where: { $0 >= todayKey }) ?? keys.last
+            if let target, let d = parseDay(target) {
+                monthCursor = d
+            }
+        }
     }
 
     private func fetchSchedule(_ entry: FollowEntry) async -> [CalEpisode] {
@@ -399,6 +439,14 @@ struct FollowCalendarView: View {
         return f.string(from: date)
     }
 
+    private func parseDay(_ key: String) -> Date? {
+        let f = DateFormatter()
+        f.calendar = cal
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: key)
+    }
+
     private var monthTitle: String {
         let f = DateFormatter()
         f.calendar = cal
@@ -407,12 +455,8 @@ struct FollowCalendarView: View {
         return f.string(from: monthCursor)
     }
 
-    private var selectedTitle: String {
-        let f = DateFormatter()
-        f.calendar = cal
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        guard let d = f.date(from: selectedKey) else { return selectedKey }
+    private func dayTitle(_ key: String) -> String {
+        guard let d = parseDay(key) else { return key }
         let out = DateFormatter()
         out.calendar = cal
         out.locale = Locale(identifier: "zh_CN")

@@ -2293,6 +2293,7 @@ struct DetailView: View {
                                     year: w.year)
             isFollowing = FollowStore.toggle(entry)
             ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
+            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
             return
         }
         Task {
@@ -2311,6 +2312,7 @@ struct DetailView: View {
                                     year: current.ProductionYear)
             isFollowing = FollowStore.toggle(entry)
             ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
+            NotificationCenter.default.post(name: .userDataDidChange, object: nil)
         }
     }
 
@@ -4554,7 +4556,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.121")
+                        Text("版本 2.122")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
