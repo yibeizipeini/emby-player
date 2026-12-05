@@ -120,7 +120,7 @@ struct FollowCalendarView: View {
     @State private var selectedKey: String = ""
     @State private var loading = false
     @State private var itemsById: [String: EmbyItem] = [:]
-    // 播放历史卡（他 2026-12-05 定的：就放追剧日历页里，一张卡
+    // 观看历史卡（他 2026-12-05 定的：就放追剧日历页里，一张卡
     // 带本月时长图表，电影/剧集用不同颜色的图标区分）
     @State private var history: [PlayHistoryEntry] = []
     @State private var historyPlayItem: EmbyItem?
@@ -154,7 +154,7 @@ struct FollowCalendarView: View {
         .fullScreenCover(item: $historyPlayItem) { p in
             PlayerScreen(item: p)
         }
-        .confirmationDialog("清空播放历史？", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+        .confirmationDialog("清空观看历史？", isPresented: $confirmClearHistory, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
                 PlayHistoryStore.clear()
                 history = []
@@ -348,6 +348,13 @@ struct FollowCalendarView: View {
 
     private func dayGroupView(_ g: DayGroup) -> some View {
         let multiSeason = Set(g.eps.map { $0.season }).count > 1
+        // 全组同一状态时状态胶囊只在组头出一次（他 2026-12-05
+        // 截图：7 集全是「已更新」，每行重复一遍太吵）；混合
+        // 状态才逐行标。
+        let uniformAired: Bool? = {
+            let states = Set(g.eps.map { $0.airDate <= todayKey })
+            return states.count == 1 ? states.first : nil
+        }()
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 12) {
                 CachedAsyncImage(url: g.entry?.poster.flatMap { URL(string: $0) }) { img in
@@ -368,16 +375,28 @@ struct FollowCalendarView: View {
                         .padding(.vertical, 2.5)
                         .background(Color(UIColor.label).opacity(0.14), in: Capsule())
                 }
+                if let uniformAired {
+                    // 胶囊保留（他 2026-12-05 定的），但不用实心
+                    // 亮绿（他说一排实心胶囊「胀眼睛」）：淡色底
+                    // ＋同色字
+                    Text(uniformAired ? "已更新" : "待更新")
+                        .font(.caption2).bold()
+                        .foregroundColor(uniformAired ? Color.green : Color.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background((uniformAired ? Color.green : Color.orange).opacity(0.16), in: Capsule())
+                }
                 Spacer()
             }
             .padding(.vertical, 6)
             ForEach(g.eps) { ep in
-                dayEpisodeLine(ep, entry: g.entry, multiSeason: multiSeason)
+                dayEpisodeLine(ep, entry: g.entry, multiSeason: multiSeason,
+                               showStatus: uniformAired == nil)
             }
         }
     }
 
-    private func dayEpisodeLine(_ ep: CalEpisode, entry: FollowEntry?, multiSeason: Bool) -> some View {
+    private func dayEpisodeLine(_ ep: CalEpisode, entry: FollowEntry?, multiSeason: Bool, showStatus: Bool) -> some View {
         let aired = ep.airDate <= todayKey
         let content = HStack(spacing: 8) {
             Text(multiSeason ? "第\(ep.season)季第\(ep.episode)集" : "第\(ep.episode)集")
@@ -390,18 +409,20 @@ struct FollowCalendarView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text(aired ? "已更新" : "待更新")
-                .font(.caption2).bold()
-                .foregroundColor(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(aired ? Color.green : Color.orange, in: Capsule())
+            if showStatus {
+                Text(aired ? "已更新" : "待更新")
+                    .font(.caption2).bold()
+                    .foregroundColor(aired ? Color.green : Color.orange)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background((aired ? Color.green : Color.orange).opacity(0.16), in: Capsule())
+            }
             Image(systemName: "chevron.right")
                 .font(.caption2).bold()
                 .foregroundColor(Color(UIColor.label).opacity(0.35))
         }
         .padding(.leading, 56)
-        .padding(.vertical, 5)
+        .padding(.vertical, 3.5)
         .contentShape(Rectangle())
         return Group {
             if let entry, let embyId = entry.embyId, let item = itemsById[embyId] {
@@ -423,12 +444,21 @@ struct FollowCalendarView: View {
         let today = cal.component(.day, from: Date())
         let maxSec = max(month.values.max() ?? 0, 1)
         let totalSec = month.values.reduce(0, +)
+        let monthEntries = history.filter {
+            cal.isDate(Date(timeIntervalSince1970: $0.playedAt), equalTo: Date(), toGranularity: .month)
+        }
+        let movieCount = monthEntries.filter { $0.isMovie }.count
+        let epCount = monthEntries.count - movieCount
+        let dayEntries: [PlayHistoryEntry] = chartDay.map { d in
+            monthEntries.filter { cal.component(.day, from: Date(timeIntervalSince1970: $0.playedAt)) == d }
+        } ?? []
+        let shownEntries = chartDay != nil ? deduped(dayEntries) : Array(deduped(history).prefix(8))
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("播放历史")
+                Text("观看历史")
                     .font(.headline)
                 Spacer()
-                if totalSec > 0 {
+                if totalSec >= 60 {
                     Text("本月 \(fmtDuration(totalSec))")
                         .font(.caption)
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
@@ -439,26 +469,45 @@ struct FollowCalendarView: View {
                         .foregroundColor(Color(UIColor.label).opacity(0.55))
                 }
             }
+            if !monthEntries.isEmpty {
+                Text("本月 \(movieCount) 部电影 · \(epCount) 集剧集")
+                    .font(.caption)
+                    .foregroundColor(Color(UIColor.label).opacity(0.55))
+            }
             if history.isEmpty {
-                Text("暂无播放记录")
+                Text("暂无观看记录")
                     .font(.subheadline)
                     .foregroundColor(Color(UIColor.label).opacity(0.55))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
             } else {
-                if let d = chartDay {
-                    Text("\(cal.component(.month, from: Date()))月\(d)日 · 播放 \(fmtDuration(month[d] ?? 0))")
-                        .font(.caption).bold()
-                        .foregroundColor(Color.accentColor)
-                }
-                // 本月热力格（他 2026-12-05 说不要柱子）：一天一格，
-                // 颜色深浅 = 那天播放时长，点格子看具体时长
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7), spacing: 5) {
-                    ForEach(1...daysInThisMonth, id: \.self) { d in
-                        let sec = month[d] ?? 0
-                        let future = d > today
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(heatColor(sec: sec, maxSec: maxSec, future: future))
+                // 本月热力格（他 2026-12-05 说不要柱子）：按真实
+                // 星期对齐（第一天前补空位），格子里带日期数字，
+                // 颜色深浅 = 那天播放时长；点一天，下面的列表
+                // 只列那天的记录，再点同一天恢复
+                VStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, w in
+                            Text(w)
+                                .font(.system(size: 9))
+                                .foregroundColor(Color(UIColor.label).opacity(0.45))
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7), spacing: 5) {
+                        ForEach(0..<firstDayOffset, id: \.self) { _ in
+                            Color.clear.aspectRatio(1, contentMode: .fit)
+                        }
+                        ForEach(1...daysInThisMonth, id: \.self) { d in
+                            let sec = month[d] ?? 0
+                            let future = d > today
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(heatColor(sec: sec, maxSec: maxSec, future: future))
+                                Text("\(d)")
+                                    .font(.system(size: 10, weight: sec > 0 ? .bold : .regular))
+                                    .foregroundColor(heatTextColor(sec: sec, maxSec: maxSec, future: future))
+                            }
                             .aspectRatio(1, contentMode: .fit)
                             .overlay {
                                 if chartDay == d {
@@ -466,19 +515,71 @@ struct FollowCalendarView: View {
                                         .stroke(Color.accentColor, lineWidth: 1.6)
                                 }
                             }
-                            .onTapGesture { chartDay = d }
+                            .onTapGesture { chartDay = (chartDay == d) ? nil : d }
+                        }
                     }
                 }
-                VStack(spacing: 0) {
-                    ForEach(Array(history.prefix(8).enumerated()), id: \.element.id) { idx, e in
-                        if idx > 0 { Divider().padding(.leading, 40) }
-                        historyRow(e)
+                if let d = chartDay {
+                    HStack(spacing: 8) {
+                        Text("\(cal.component(.month, from: Date()))月\(d)日 · 观看 \(fmtDuration(month[d] ?? 0)) · 共\(shownEntries.count)条")
+                            .font(.caption).bold()
+                            .foregroundColor(Color.accentColor)
+                        Spacer()
+                        Button("看全部") { chartDay = nil }
+                            .font(.caption)
+                            .foregroundColor(Color(UIColor.label).opacity(0.55))
+                    }
+                }
+                if shownEntries.isEmpty {
+                    Text("这天没有观看记录")
+                        .font(.caption)
+                        .foregroundColor(Color(UIColor.label).opacity(0.55))
+                        .padding(.vertical, 6)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(shownEntries.enumerated()), id: \.element.id) { idx, e in
+                            if idx > 0 { Divider().padding(.leading, 56) }
+                            historyRow(e)
+                        }
                     }
                 }
             }
         }
         .padding(14)
         .glassCard(cornerRadius: 20)
+    }
+
+    /// Same item played several times shows once (his
+    /// 2026-12-05 call): newest play wins the row, durations
+    /// are summed. Display-only — the store keeps every play
+    /// so the heat grid still credits each day correctly.
+    private func deduped(_ list: [PlayHistoryEntry]) -> [PlayHistoryEntry] {
+        var seen = Set<String>()
+        var out: [PlayHistoryEntry] = []
+        for e in list {
+            if seen.contains(e.itemId) {
+                if let i = out.firstIndex(where: { $0.itemId == e.itemId }) {
+                    out[i].durationSec += e.durationSec
+                }
+                continue
+            }
+            seen.insert(e.itemId)
+            out.append(e)
+        }
+        return out
+    }
+
+    /// Weekday offset of the 1st of this month (Sunday = 0).
+    private var firstDayOffset: Int {
+        let comps = cal.dateComponents([.year, .month], from: Date())
+        guard let first = cal.date(from: comps) else { return 0 }
+        return cal.component(.weekday, from: first) - 1
+    }
+
+    private func heatTextColor(sec: Double, maxSec: Double, future: Bool) -> Color {
+        if future { return Color(UIColor.label).opacity(0.25) }
+        if sec <= 0 { return Color(UIColor.label).opacity(0.4) }
+        return sec / maxSec > 0.55 ? .white : Color(UIColor.label)
     }
 
     private var daysInThisMonth: Int {
@@ -500,14 +601,30 @@ struct FollowCalendarView: View {
             }
         } label: {
             HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(e.isMovie ? Color.orange : Color.blue)
-                    Image(systemName: e.isMovie ? "film" : "tv")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white)
+                // 左边该集海报（他 2026-12-05 定的）；电影/剧集的
+                // 颜色区分收成海报左下角的小徽标，没图时回退到
+                // 原来的彩色图标块
+                CachedAsyncImage(url: e.poster.flatMap { URL(string: $0) }) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(e.isMovie ? Color.orange : Color.blue)
+                        Image(systemName: e.isMovie ? "film" : "tv")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                    }
                 }
-                .frame(width: 30, height: 30)
+                .frame(width: 46, height: 68)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .bottomLeading) {
+                    Image(systemName: e.isMovie ? "film" : "tv")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 16, height: 16)
+                        .background(e.isMovie ? Color.orange : Color.blue, in: RoundedRectangle(cornerRadius: 4))
+                        .padding(3)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(e.title)
                         .font(.subheadline).bold()

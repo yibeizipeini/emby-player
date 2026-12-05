@@ -1340,13 +1340,11 @@ extension View {
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient, oneWayWatched: Bool = false,
                           detailStyle: Bool = false, priorEpisodeIds: [String] = [],
                           followingPlayedIds: [String] = [],
-                          onViewDetail: (() -> Void)? = nil,
-                          onPlay: (() -> Void)? = nil) -> some View {
+                          onViewDetail: (() -> Void)? = nil) -> some View {
         self.modifier(ItemUserDataMenu(item: item, client: client, oneWayWatched: oneWayWatched,
                                        detailStyle: detailStyle, priorEpisodeIds: priorEpisodeIds,
                                        followingPlayedIds: followingPlayedIds,
-                                       onViewDetail: onViewDetail,
-                                       onPlay: onPlay))
+                                       onViewDetail: onViewDetail))
     }
 }
 
@@ -1384,22 +1382,12 @@ private struct ItemUserDataMenu: ViewModifier {
     /// 改位置）：非空时菜单在「标记已观看」下面出「查看详情」，
     /// 点了走宿主给的导航回调
     var onViewDetail: (() -> Void)? = nil
-    /// 详情页剧集专用（他 2026-12-05 定的）：非空时菜单第一项
-    /// 出「播放」，点了走宿主的播放回调
-    var onPlay: (() -> Void)? = nil
 
     private var hasResume: Bool { item.resumeTicks > 0 }
     private var oneWay: Bool { oneWayWatched || detailStyle }
 
     func body(content: Content) -> some View {
         content.contextMenu {
-            if let onPlay {
-                Button {
-                    onPlay()
-                } label: {
-                    Label("播放", systemImage: "play.fill")
-                }
-            }
             if oneWay {
                 // 「标记已观看」的统一规矩（磊哥 2026-12-03 22:06
                 // 亲口定的）：点了它，就把本地和服务器的播放进度
@@ -2977,13 +2965,6 @@ struct DetailView: View {
             tmdbEpisodeCardContent(ep)
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button {
-                playTMDBEpisode(ep)
-            } label: {
-                Label("播放", systemImage: "play.fill")
-            }
-        }
     }
 
     private func tmdbEpisodeCardContent(_ ep: TMDBEpisode) -> some View {
@@ -3067,8 +3048,7 @@ struct DetailView: View {
                                     playItem = ep
                                 } label: {
                                     EpisodeCard(episode: ep, priorEpisodeIds: priorEpisodeIds(of: ep),
-                                                followingPlayedIds: followingPlayedIds(of: ep),
-                                                onPlay: { playItem = ep })
+                                                followingPlayedIds: followingPlayedIds(of: ep))
                                 }
                                 .buttonStyle(.plain)
                                 .id(ep.Id)
@@ -3697,8 +3677,6 @@ struct EpisodeCard: View {
     /// 本集之后同季、当前已标已看的各集 Id（详情页传入）：
     /// 「标记已观看到这集」的精确口径要把这批改回未看
     var followingPlayedIds: [String] = []
-    /// 长按菜单「播放」项的回调（详情页传入，他 2026-12-05 定的）
-    var onPlay: (() -> Void)? = nil
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
@@ -3755,8 +3733,7 @@ struct EpisodeCard: View {
             }
             .itemUserDataMenu(item: episode, client: client, oneWayWatched: true,
                               detailStyle: true, priorEpisodeIds: priorEpisodeIds,
-                              followingPlayedIds: followingPlayedIds,
-                              onPlay: onPlay)
+                              followingPlayedIds: followingPlayedIds)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.caption).bold()
@@ -4615,7 +4592,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.124")
+                        Text("版本 2.125")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
