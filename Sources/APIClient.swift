@@ -1432,6 +1432,9 @@ struct TMDBEpisode: Identifiable, Hashable {
     let overview: String?
     let stillURL: URL?
     let runtime: Int?
+    /// "yyyy-MM-dd" broadcast date (追剧日历 uses it; the TMDB
+    /// detail page ignores it).
+    var airDate: String? = nil
     var id: Int { number }
 }
 
@@ -1583,7 +1586,8 @@ actor TMDBClient {
                                overview: d["overview"] as? String,
                                stillURL: (d["still_path"] as? String)
                                    .flatMap { URL(string: "https://image.tmdb.org/t/p/w300" + $0) },
-                               runtime: (d["runtime"] as? NSNumber)?.intValue)
+                               runtime: (d["runtime"] as? NSNumber)?.intValue,
+                               airDate: d["air_date"] as? String)
         }
     }
 

@@ -1666,6 +1666,10 @@ struct DetailView: View {
     @State private var mediaInfoLoading = false
     @State private var logoURL: URL?
     @State private var isFavorite = false
+    // 追剧日历（2026-12-05 新功能）：详情页爱心旁边的日历钮，
+    // 状态以 TMDB id 对本机追剧名单为准。
+    @State private var followTmdbId: Int?
+    @State private var isFollowing = false
     // 无资源（TMDB）模式下的本地收藏/标记已看（服务器模式不用）
     @State private var localFavorite = false
     @State private var localWatched = false
@@ -2154,6 +2158,7 @@ struct DetailView: View {
                 HStack(spacing: 2) {
                     favoriteIconButton
                     playedIconButton
+                    if isSeries { followIconButton }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
@@ -2211,6 +2216,7 @@ struct DetailView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                if tmdbWork?.mediaType == "tv" { followIconButton }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -2242,6 +2248,64 @@ struct DetailView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// 追剧日历钮（爱心旁边，他 2026-12-05 定的位置）：剧集才有，
+    /// 点一下加入追剧、再点移出，选中态蓝色。
+    private var followIconButton: some View {
+        Button {
+            toggleFollow()
+        } label: {
+            Image(systemName: isFollowing ? "calendar.badge.checkmark" : "calendar.badge.plus")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(isFollowing ? .blue : Color(UIColor.label))
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func refreshFollowState() {
+        if let w = tmdbWork {
+            followTmdbId = w.tmdbId
+            isFollowing = FollowStore.contains(tmdbId: w.tmdbId)
+            return
+        }
+        guard isSeries else { return }
+        Task {
+            let tid = await TMDBClient.shared.tmdbId(for: current)
+            followTmdbId = tid
+            isFollowing = tid.map { FollowStore.contains(tmdbId: $0) } ?? false
+        }
+    }
+
+    private func toggleFollow() {
+        if let w = tmdbWork {
+            let entry = FollowEntry(tmdbId: w.tmdbId, embyId: tmdbHit?.Id,
+                                    title: w.title,
+                                    poster: w.posterURL?.absoluteString,
+                                    year: w.year)
+            isFollowing = FollowStore.toggle(entry)
+            ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
+            return
+        }
+        Task {
+            var tid = followTmdbId
+            if tid == nil {
+                tid = await TMDBClient.shared.tmdbId(for: current)
+                followTmdbId = tid
+            }
+            guard let tid else {
+                ToastCenter.shared.show("未找到排期信息", ok: false)
+                return
+            }
+            let entry = FollowEntry(tmdbId: tid, embyId: current.Id,
+                                    title: current.Name,
+                                    poster: client.imageURL(current)?.absoluteString,
+                                    year: current.ProductionYear)
+            isFollowing = FollowStore.toggle(entry)
+            ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
+        }
     }
 
     private func toggleFavorite() {
@@ -3035,6 +3099,7 @@ struct DetailView: View {
         }
         tmdbHit = exact ?? named ?? fuzzy
         tmdbResolved = true
+        refreshFollowState()
     }
 
     private func loadTMDBExtras() async {
@@ -3101,6 +3166,7 @@ struct DetailView: View {
             localFavorite = m?.favorite ?? false
             localWatched = m?.watched ?? false
         }
+        refreshFollowState()
         // Everything below is independent, so it all fires at once
         // (his ask 2026-12-02: detail page loads slowly). The old
         // code awaited strictly in sequence — people, logo,
@@ -4482,7 +4548,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.119")
+                        Text("版本 2.120")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

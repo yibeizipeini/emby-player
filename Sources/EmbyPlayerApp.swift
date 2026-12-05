@@ -121,30 +121,49 @@ struct RootView: View {
 
 struct MainTabView: View {
     var body: some View {
+        // iOS 26 Tab API (his 2026-12-05 layout): four regular
+        // tabs — 首页 / 资源库 / 日历 / 设置 — and Search leaves
+        // the tab row for the system's separate search button at
+        // the trailing edge of the tab bar (Tab role .search).
         TabView {
-            HomeView()
-                .tabItem { Label("首页", systemImage: "house.fill") }
-            NavigationStack {
-                AccountView()
-                    .navigationDestination(for: EmbyItem.self) { item in
-                        ItemDestination(item: item)
-                    }
+            Tab("首页", systemImage: "house.fill") {
+                HomeView()
             }
-            .tabItem { Label("资源库", systemImage: "rectangle.stack.fill") }
-            NavigationStack {
-                SearchView()
-                    .navigationDestination(for: EmbyItem.self) { item in
-                        ItemDestination(item: item)
-                    }
-                    .navigationDestination(for: TMDBWork.self) { work in
-                        DetailView(tmdbWork: work)
-                    }
+            Tab("资源库", systemImage: "rectangle.stack.fill") {
+                NavigationStack {
+                    AccountView()
+                        .navigationDestination(for: EmbyItem.self) { item in
+                            ItemDestination(item: item)
+                        }
+                }
             }
-            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-            NavigationStack {
-                SettingsView()
+            Tab("日历", systemImage: "calendar") {
+                NavigationStack {
+                    FollowCalendarView()
+                        .navigationDestination(for: EmbyItem.self) { item in
+                            ItemDestination(item: item)
+                        }
+                        .navigationDestination(for: TMDBWork.self) { work in
+                            DetailView(tmdbWork: work)
+                        }
+                }
             }
-            .tabItem { Label("设置", systemImage: "gearshape.fill") }
+            Tab("设置", systemImage: "gearshape.fill") {
+                NavigationStack {
+                    SettingsView()
+                }
+            }
+            Tab(role: .search) {
+                NavigationStack {
+                    SearchView()
+                        .navigationDestination(for: EmbyItem.self) { item in
+                            ItemDestination(item: item)
+                        }
+                        .navigationDestination(for: TMDBWork.self) { work in
+                            DetailView(tmdbWork: work)
+                        }
+                }
+            }
         }
     }
 }
