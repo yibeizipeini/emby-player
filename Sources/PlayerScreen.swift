@@ -461,6 +461,10 @@ struct PlayerScreen: View {
     // Status pill state (network speed / clock / battery).
     @State private var now = Date()
     @State private var batteryLevel: Float = -1
+    // 播放历史的观看时长累计（他 2026-12-05 要的历史图表）：
+    // refreshStatus 每秒在真播放时 +1，切集/退出时落盘
+    @State private var watchSeconds: Double = 0
+    @State private var watchItemId: String = ""
     @State private var netSpeedBps: Int64?
 
     init(item: EmbyItem) {
@@ -871,8 +875,15 @@ struct PlayerScreen: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             volumeObservation = nil
+            flushWatchTime()
             reportStopped()
             AppOrientation.set(.portrait, rotateTo: .portrait)
+        }
+        .task(id: currentItem.Id) {
+            PlayHistoryStore.record(item: currentItem, client: client)
+        }
+        .onChange(of: currentItem.Id) {
+            flushWatchTime()
         }
         .sheet(isPresented: $showOverview) { overviewSheet }
     }
@@ -2772,10 +2783,28 @@ struct PlayerScreen: View {
         if let info = coordinator.playerLayer?.player.dynamicInfo {
             netSpeedBps = info.bytesPerSecond
         }
+        if coordinator.state.isPlaying {
+            if watchItemId != currentItem.Id {
+                watchItemId = currentItem.Id
+                watchSeconds = 0
+            }
+            watchSeconds += 1
+        }
         // The uiSpeed audit that indicted the dead inline
         // timers was removed once the fix verified on device
         // (2026-12-04 22:59 log: audit lines every 5 s, rates
         // flowing, net == layer rate throughout).
+    }
+
+    /// Flush the accumulated real playing time into the history
+    /// store (under 5 s isn't worth a chart entry).
+    private func flushWatchTime() {
+        guard watchSeconds >= 5, !watchItemId.isEmpty else {
+            watchSeconds = 0
+            return
+        }
+        PlayHistoryStore.addDuration(itemId: watchItemId, seconds: watchSeconds)
+        watchSeconds = 0
     }
 
     // MARK: - Emby playback reporting

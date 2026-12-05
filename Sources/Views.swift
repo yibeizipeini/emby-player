@@ -1340,11 +1340,13 @@ extension View {
     func itemUserDataMenu(item: EmbyItem, client: EmbyClient, oneWayWatched: Bool = false,
                           detailStyle: Bool = false, priorEpisodeIds: [String] = [],
                           followingPlayedIds: [String] = [],
-                          onViewDetail: (() -> Void)? = nil) -> some View {
+                          onViewDetail: (() -> Void)? = nil,
+                          onPlay: (() -> Void)? = nil) -> some View {
         self.modifier(ItemUserDataMenu(item: item, client: client, oneWayWatched: oneWayWatched,
                                        detailStyle: detailStyle, priorEpisodeIds: priorEpisodeIds,
                                        followingPlayedIds: followingPlayedIds,
-                                       onViewDetail: onViewDetail))
+                                       onViewDetail: onViewDetail,
+                                       onPlay: onPlay))
     }
 }
 
@@ -1382,12 +1384,22 @@ private struct ItemUserDataMenu: ViewModifier {
     /// 改位置）：非空时菜单在「标记已观看」下面出「查看详情」，
     /// 点了走宿主给的导航回调
     var onViewDetail: (() -> Void)? = nil
+    /// 详情页剧集专用（他 2026-12-05 定的）：非空时菜单第一项
+    /// 出「播放」，点了走宿主的播放回调
+    var onPlay: (() -> Void)? = nil
 
     private var hasResume: Bool { item.resumeTicks > 0 }
     private var oneWay: Bool { oneWayWatched || detailStyle }
 
     func body(content: Content) -> some View {
         content.contextMenu {
+            if let onPlay {
+                Button {
+                    onPlay()
+                } label: {
+                    Label("播放", systemImage: "play.fill")
+                }
+            }
             if oneWay {
                 // 「标记已观看」的统一规矩（磊哥 2026-12-03 22:06
                 // 亲口定的）：点了它，就把本地和服务器的播放进度
@@ -1852,7 +1864,13 @@ struct DetailView: View {
                 ZStack {
                     if let w = tmdbWork {
                         Group {
-                            if let url = w.backdropURL {
+                            // Works arriving without a backdrop
+                            // (e.g. followed from the calendar,
+                            // whose stored entries predate the
+                            // backdrop field) fall back to the
+                            // backdrop in the TMDB meta loaded by
+                            // loadTMDBExtras.
+                            if let url = w.backdropURL ?? tmdbMeta.backdropURL {
                                 CachedAsyncImage(url: url) { img in
                                     img.resizable().scaledToFill()
                                 } placeholder: {
@@ -2290,7 +2308,8 @@ struct DetailView: View {
             let entry = FollowEntry(tmdbId: w.tmdbId, embyId: tmdbHit?.Id,
                                     title: w.title,
                                     poster: w.posterURL?.absoluteString,
-                                    year: w.year)
+                                    year: w.year,
+                                    backdrop: w.backdropURL?.absoluteString)
             isFollowing = FollowStore.toggle(entry)
             ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
             NotificationCenter.default.post(name: .userDataDidChange, object: nil)
@@ -2309,7 +2328,8 @@ struct DetailView: View {
             let entry = FollowEntry(tmdbId: tid, embyId: current.Id,
                                     title: current.Name,
                                     poster: client.imageURL(current)?.absoluteString,
-                                    year: current.ProductionYear)
+                                    year: current.ProductionYear,
+                                    backdrop: client.backdropURL(current)?.absoluteString)
             isFollowing = FollowStore.toggle(entry)
             ToastCenter.shared.show(isFollowing ? "已加入追剧" : "已移出追剧")
             NotificationCenter.default.post(name: .userDataDidChange, object: nil)
@@ -2931,7 +2951,42 @@ struct DetailView: View {
         }
     }
 
+    /// TMDB 详情页点播一集（他 2026-12-05 定的：TMDB 页的剧集
+    /// 也能点）：剧在库里匹配上时，按季/集号找到库里那一集播；
+    /// 没匹配上就出他定过的那句胶囊文案。
+    private func playTMDBEpisode(_ ep: TMDBEpisode) {
+        guard let hit = tmdbHit else {
+            ToastCenter.shared.show("未加载到相关资源", ok: false)
+            return
+        }
+        let season = tmdbSeasonSelected
+        Task {
+            let eps = (try? await client.fetchEpisodes(seriesId: hit.Id)) ?? []
+            if let match = eps.first(where: { $0.ParentIndexNumber == season && $0.IndexNumber == ep.number }) {
+                playItem = match
+            } else {
+                ToastCenter.shared.show("未加载到相关资源", ok: false)
+            }
+        }
+    }
+
     private func tmdbEpisodeCard(_ ep: TMDBEpisode) -> some View {
+        Button {
+            playTMDBEpisode(ep)
+        } label: {
+            tmdbEpisodeCardContent(ep)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                playTMDBEpisode(ep)
+            } label: {
+                Label("播放", systemImage: "play.fill")
+            }
+        }
+    }
+
+    private func tmdbEpisodeCardContent(_ ep: TMDBEpisode) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
                 if let url = ep.stillURL {
@@ -3012,7 +3067,8 @@ struct DetailView: View {
                                     playItem = ep
                                 } label: {
                                     EpisodeCard(episode: ep, priorEpisodeIds: priorEpisodeIds(of: ep),
-                                                followingPlayedIds: followingPlayedIds(of: ep))
+                                                followingPlayedIds: followingPlayedIds(of: ep),
+                                                onPlay: { playItem = ep })
                                 }
                                 .buttonStyle(.plain)
                                 .id(ep.Id)
@@ -3641,6 +3697,8 @@ struct EpisodeCard: View {
     /// 本集之后同季、当前已标已看的各集 Id（详情页传入）：
     /// 「标记已观看到这集」的精确口径要把这批改回未看
     var followingPlayedIds: [String] = []
+    /// 长按菜单「播放」项的回调（详情页传入，他 2026-12-05 定的）
+    var onPlay: (() -> Void)? = nil
     // 服务器没这集的图时，从 TMDB 补该集剧照
     @State private var tmdbStill: URL?
 
@@ -3697,7 +3755,8 @@ struct EpisodeCard: View {
             }
             .itemUserDataMenu(item: episode, client: client, oneWayWatched: true,
                               detailStyle: true, priorEpisodeIds: priorEpisodeIds,
-                              followingPlayedIds: followingPlayedIds)
+                              followingPlayedIds: followingPlayedIds,
+                              onPlay: onPlay)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.caption).bold()
@@ -4556,7 +4615,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.123")
+                        Text("版本 2.124")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")

@@ -1445,6 +1445,7 @@ struct TMDBWorkMeta {
     var dateText: String? = nil
     var country: String? = nil
     var runtimeText: String? = nil
+    var backdropURL: URL? = nil
 }
 
 // MARK: - TMDB credits (cast is fetched by the app itself, never from Emby)
@@ -1634,6 +1635,9 @@ actor TMDBClient {
         guard let url = comps?.url, let data = await tmdbData(for: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return meta }
         meta.genres = (json["genres"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        if let bp = json["backdrop_path"] as? String, !bp.isEmpty {
+            meta.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280" + bp)
+        }
         let rawDate = (json["release_date"] as? String) ?? (json["first_air_date"] as? String)
         if let rawDate, rawDate.count >= 10 {
             let parts = rawDate.prefix(10).split(separator: "-")
