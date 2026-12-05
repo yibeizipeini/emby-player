@@ -46,7 +46,9 @@ enum PlayHistoryStore {
 
     /// Record a playback start. Consecutive starts of the same
     /// item within 60 s (player task restarts, quick re-entry)
-    /// collapse into one entry.
+    /// collapse into one entry. Main-actor because it reads the
+    /// client's base/token and image URL builder.
+    @MainActor
     static func record(item: EmbyItem, client: EmbyClient) {
         let now = Date().timeIntervalSince1970
         var list = all()
