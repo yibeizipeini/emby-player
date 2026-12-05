@@ -451,7 +451,7 @@ struct FollowCalendarView: View {
             periodEntries = history.filter { cal.isDateInToday(Date(timeIntervalSince1970: $0.playedAt)) }
         case 1:
             periodEntries = history.filter { e in
-                weekDates.contains { cal.isDate(Date(timeIntervalSince1970: e.playedAt), inSameDayAs: $0) }
+                currentWeekDates.contains { cal.isDate(Date(timeIntervalSince1970: e.playedAt), inSameDayAs: $0) }
             }
         default:
             periodEntries = history.filter { cal.isDate(Date(timeIntervalSince1970: $0.playedAt), equalTo: now, toGranularity: .month) }
@@ -473,7 +473,7 @@ struct FollowCalendarView: View {
         let month = PlayHistoryStore.thisMonthDailySeconds()
         let todayD = cal.component(.day, from: now)
         let monthMax = max(month.values.max() ?? 0, 1)
-        let weekDaily = weekDates.map { dailySeconds(on: $0) }
+        let weekDaily = currentWeekDates.map { dailySeconds(on: $0) }
         let weekMax = max(weekDaily.max() ?? 0, 1)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -522,7 +522,7 @@ struct FollowCalendarView: View {
                             }
                         }
                         HStack(spacing: 5) {
-                            ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, date in
+                            ForEach(Array(currentWeekDates.enumerated()), id: \.offset) { idx, date in
                                 let sec = weekDaily[idx]
                                 let future = date > now
                                 ZStack {
@@ -634,7 +634,7 @@ struct FollowCalendarView: View {
     }
 
     /// This week's dates, Sunday first (matches the calendar strip).
-    private var weekDates: [Date] {
+    private var currentWeekDates: [Date] {
         let now = Date()
         let wd = cal.component(.weekday, from: now)
         guard let sunday = cal.date(byAdding: .day, value: -(wd - 1), to: cal.startOfDay(for: now)) else { return [] }
