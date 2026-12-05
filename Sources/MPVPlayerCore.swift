@@ -1408,12 +1408,13 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
                 let span = last.at.timeIntervalSince(first.at)
                 if span >= 1.5 {
                     // Exponentially weighted rate (his pick
-                    // 2026-12-04 23:11): the plain 10 s average
-                    // lagged several seconds behind surges and
-                    // drops. Each 1 s interval is weighted by
-                    // recency — newest 1.0, each older ×0.7 —
-                    // so the pill follows within ~2 s while the
-                    // long tail still damps the jitter.
+                    // 2026-12-04 23:11, tightened 2026-12-05
+                    // 07:25 after he felt the ~2 s follow lag):
+                    // each 1 s interval is weighted by recency —
+                    // newest 1.0, each older ×0.5 — so the pill
+                    // follows within ~1 s, accepting slightly
+                    // livelier digits; the long tail still damps
+                    // the worst jitter.
                     var wBytes = 0.0
                     var wTime = 0.0
                     var w = 1.0
@@ -1423,7 +1424,7 @@ public final class MPVPlayerLayer: MPVEngineDelegate {
                             wBytes += w * Double(speedRing[i].pos - speedRing[i - 1].pos)
                             wTime += w * dt
                         }
-                        w *= 0.7
+                        w *= 0.5
                     }
                     if wTime > 0 {
                         currentBytesPerSecond = Int64(wBytes / wTime)

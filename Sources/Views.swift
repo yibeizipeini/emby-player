@@ -829,7 +829,7 @@ struct WideCard: View {
                         .padding(.vertical, 3)
                         .background(Color.black.opacity(0.45), in: Capsule())
                         .padding(.leading, 8)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 12)
                 }
                 // 集数徽章（他 2026-12-02 换的方案）：「第8/12集」
                 // 做成图左上角的小胶囊，和左下剩余时间同款样式；
@@ -860,17 +860,22 @@ struct WideCard: View {
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 8)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 12)
                 }
                 if item.UserData?.Played != true, let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
+                    // Inset from the edges (his 2026-12-05 ask):
+                    // flush with the bottom edge it was clipped
+                    // by the corner radius and hard to see.
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
-                            Rectangle().fill(Color.white)
+                            Capsule().fill(Color.black.opacity(0.45)).frame(height: 4)
+                            Capsule().fill(Color.white)
                                 .frame(width: geo.size.width * CGFloat(pct) / 100, height: 4)
                         }
                     }
                     .frame(height: 4)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
                 }
             }
             .frame(width: fillsWidth ? nil : 240, height: fillsWidth ? nil : 135)
@@ -1174,12 +1179,14 @@ struct PosterCell: View {
                 if item.UserData?.Played != true, let pct = item.UserData?.PlayedPercentage, pct > 0, pct < 100 {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.black.opacity(0.45)).frame(height: 4)
-                            Rectangle().fill(Color.white)
+                            Capsule().fill(Color.black.opacity(0.45)).frame(height: 4)
+                            Capsule().fill(Color.white)
                                 .frame(width: geo.size.width * CGFloat(pct) / 100, height: 4)
                         }
                     }
                     .frame(height: 4)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -4462,7 +4469,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.116")
+                        Text("版本 2.117")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
