@@ -353,6 +353,11 @@ struct PlayerScreen: View {
     @State private var showMore = false
     // 0 适应（等比完整）/ 1 填充（等比铺满裁切）/ 2 拉伸（铺满变形），点按钮循环切换
     @AppStorage("video_scale_mode") private var scaleMode = 0
+    // Status-pill visibility switches (his 2026-12-05 ask):
+    // Settings → 播放 toggles each of speed / clock / battery.
+    @AppStorage("player_show_speed") private var showSpeed = true
+    @AppStorage("player_show_clock") private var showClock = true
+    @AppStorage("player_show_battery") private var showBattery = true
     @State private var showSubtitles = false
     @State private var showAudio = false
     @State private var showSubtitleSettings = false
@@ -370,9 +375,16 @@ struct PlayerScreen: View {
     @AppStorage("sub_shadow_color") private var subShadowColor: String = "#000000"
     @AppStorage("sub_shadow_opacity") private var subShadowOpacity: Double = 1.0
     @State private var resolutionLabel: String = ""
-    @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = true
-    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = true
-    @AppStorage("gesture_side_adjust") private var gestureSideAdjust: Bool = true
+    // Gesture switches (Settings → 手势 since v2.118; he
+    // 2026-12-05 asked for the switches and default OFF).
+    @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = false
+    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = false
+    @AppStorage("gesture_side_adjust") private var gestureSideAdjust: Bool = false
+    @AppStorage("gesture_long_press_boost") private var gestureLongPressBoost: Bool = false
+    // Next-episode switches (Settings → 播放 since v2.118;
+    // default ON = the long-standing behavior).
+    @AppStorage("auto_preload_next") private var autoPreloadNext: Bool = true
+    @AppStorage("auto_play_next") private var autoPlayNextEnabled: Bool = true
     @State private var dragKind: Int = 0
     @State private var dragStartTime: Double = 0
     @State private var dragStartLevel: CGFloat = 0
@@ -587,6 +599,7 @@ struct PlayerScreen: View {
                         .onEnded { _ in touchMoved = false }
                 )
                 .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 8, pressing: { pressing in
+                    guard gestureLongPressBoost else { return }
                     if pressing {
                         // 先预备、延迟 0.15 秒确认：确认时本次触摸
                         // 已被判为滑动就不进加速（防慢起手滑动在
@@ -692,7 +705,7 @@ struct PlayerScreen: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
-            if upNextItem != nil, upNextRemaining <= 15, upNextRemaining > 0, !didAutoAdvance {
+            if upNextItem != nil, autoPlayNextEnabled, upNextRemaining <= 15, upNextRemaining > 0, !didAutoAdvance {
                 // Up-next countdown pill, second row in the same
                 // top-right corner (the pending-skip capsule and
                 // the toast live on the first row).
@@ -2210,16 +2223,27 @@ struct PlayerScreen: View {
         // when this episode ends, playback steps straight into the
         // buffered opening instead of a cold start.
         if let next = upNextItem {
-            coordinator.playerLayer?.prefetchNext(url: client.directStreamURL(next))
-            // 顺带把下一集的光鸭地址在手机本地先要好，切集时
-            // 缓存直接命中，不用再等解析。
-            Task { _ = await GuangyaResolver.resolve(directURL: client.remoteDirectURL(next)) }
-            PLog.add(.episodes, "prefetch next \(next.Id)")
-            showSkipToast("下一集已预加载")
+            // Arming the playlist IS auto-advance at EOF, so
+            // preload only arms when both switches are on; with
+            // autoplay off the file must not be queued at all.
+            if autoPreloadNext && autoPlayNextEnabled {
+                coordinator.playerLayer?.prefetchNext(url: client.directStreamURL(next))
+                // 顺带把下一集的光鸭地址在手机本地先要好，切集时
+                // 缓存直接命中，不用再等解析。
+                Task { _ = await GuangyaResolver.resolve(directURL: client.remoteDirectURL(next)) }
+                PLog.add(.episodes, "prefetch next \(next.Id)")
+                showSkipToast("下一集已预加载")
+            } else {
+                PLog.add(.episodes, "prefetch skipped (preload=\(autoPreloadNext) autoplay=\(autoPlayNextEnabled))")
+            }
         }
     }
 
     private func autoPlayNext() {
+        if !autoPlayNextEnabled {
+            PLog.add(.episodes, "autoplay off, staying at end of \(currentItem.Id)")
+            return
+        }
         guard !didAutoAdvance, currentItem.type == "Episode" else { return }
         didAutoAdvance = true
         Task {
@@ -2673,16 +2697,22 @@ struct PlayerScreen: View {
         // 删掉 HDR 胶囊后整组重新居中即可，不要把网速和电量
         // 拉到屏幕两头）。
         HStack(spacing: 12) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.down")
-                    .font(.caption).bold()
-                Text(speedText)
+            if showSpeed {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.caption).bold()
+                    Text(speedText)
+                }
             }
-            Text(clockText)
-            HStack(spacing: 4) {
-                Image(systemName: batteryIcon)
-                    .foregroundColor(batteryColor)
-                Text(batteryText)
+            if showClock {
+                Text(clockText)
+            }
+            if showBattery {
+                HStack(spacing: 4) {
+                    Image(systemName: batteryIcon)
+                        .foregroundColor(batteryColor)
+                    Text(batteryText)
+                }
             }
         }
         .font(.caption).bold()

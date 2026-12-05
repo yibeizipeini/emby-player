@@ -4221,6 +4221,15 @@ struct SettingsView: View {
     @EnvironmentObject var client: EmbyClient
     @AppStorage("appearance_mode") private var appearanceMode = 0
     @AppStorage("skip_segments_enabled") private var skipSegmentsEnabled = true
+    @AppStorage("player_show_speed") private var showSpeed = true
+    @AppStorage("player_show_clock") private var showClock = true
+    @AppStorage("player_show_battery") private var showBattery = true
+    @AppStorage("gesture_double_tap") private var gestureDoubleTap: Bool = false
+    @AppStorage("gesture_swipe_seek") private var gestureSwipeSeek: Bool = false
+    @AppStorage("gesture_side_adjust") private var gestureSideAdjust: Bool = false
+    @AppStorage("gesture_long_press_boost") private var gestureLongPressBoost: Bool = false
+    @AppStorage("auto_preload_next") private var autoPreloadNext: Bool = true
+    @AppStorage("auto_play_next") private var autoPlayNextEnabled: Bool = true
     @State private var logFileURL: URL?
     @AppStorage("log_upload_token") private var logUploadToken = ""
     @AppStorage("tmdb_api_key") private var tmdbApiKey = ""
@@ -4261,6 +4270,28 @@ struct SettingsView: View {
                     sectionHeader("播放")
                     VStack(spacing: 0) {
                         toggleRow(icon: "forward.end", color: .orange, title: "自动跳过片头片尾", isOn: $skipSegmentsEnabled)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "arrow.down.to.line", color: .cyan, title: "自动预加载下一集", isOn: $autoPreloadNext)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "forward.end.alt", color: .pink, title: "自动播放下一集", isOn: $autoPlayNextEnabled)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "arrow.down", color: .blue, title: "显示网速", isOn: $showSpeed)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "clock", color: .purple, title: "显示时间", isOn: $showClock)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "battery.100", color: .green, title: "显示电量", isOn: $showBattery)
+                    }
+                    .glassCard(cornerRadius: 16)
+
+                    sectionHeader("手势")
+                    VStack(spacing: 0) {
+                        toggleRow(icon: "hand.tap", color: .blue, title: "双击快退 / 快进", isOn: $gestureDoubleTap)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "arrow.left.and.right", color: .orange, title: "滑动拖动进度", isOn: $gestureSwipeSeek)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "sun.max", color: .purple, title: "滑动调亮度 / 音量", isOn: $gestureSideAdjust)
+                        Divider().padding(.leading, 56)
+                        toggleRow(icon: "speedometer", color: .green, title: "长按临时倍速", isOn: $gestureLongPressBoost)
                     }
                     .glassCard(cornerRadius: 16)
 
@@ -4469,7 +4500,7 @@ struct SettingsView: View {
                     // 同一个灰度、等距 10、声明限宽让两行长度接近，
                     // 看着更和谐（2026-12-01 他连着提的）
                     VStack(spacing: 10) {
-                        Text("版本 2.117")
+                        Text("版本 2.118")
                             .font(.caption)
                             .foregroundColor(Color(UIColor.label).opacity(0.5))
                         Image("TMDBLogo")
